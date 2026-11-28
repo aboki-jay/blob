@@ -21,7 +21,9 @@ Blob is an open-source Chrome extension for leaving persistent, Figma-style comm
 - Pins follow their element when the page scrolls or changes. If the element disappears, the conversation is kept, marked "Location unavailable", and can be reattached to a new element.
 - Blob runs on a page only after you click its toolbar button, or on websites where you chose "Always show".
 
-Not built yet: accounts, sharing, private rooms, real-time collaboration. See [docs/ROADMAP.md](docs/ROADMAP.md).
+In progress (Milestone 2): signing in with Google is built, and works only in a copy of Blob built with a sharing server's address (see `.env.example`); otherwise it is shown switched off.
+
+Not built yet: sharing, private rooms, real-time collaboration. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Try it
 
@@ -59,7 +61,7 @@ No accounts, API keys or servers are needed.
 
 ## Privacy in one paragraph
 
-Your comments stay in this browser, inside the extension's own storage. Your comments are never sent anywhere. Blob contacts the outside world in two cases only: it fetches the icon of the website you are on, and if you press Submit on the feedback form it sends that feedback to the Blob project. Blob does not read passwords, form fields or anything you type into a page, and it keeps no browsing history beyond the pages you commented on. Details: [docs/PRIVACY.md](docs/PRIVACY.md).
+Your comments stay in this browser, inside the extension's own storage. Your comments are never sent anywhere. Blob contacts the outside world in three cases only: it fetches the icon of the website you are on; if you press Submit on the feedback form it sends that feedback to the Blob project; and if you choose to sign in, Google tells Blob's server who you are (your name and an account number, not your email or anything in your Google account). Blob does not read passwords, form fields or anything you type into a page, and it keeps no browsing history beyond the pages you commented on. Details: [docs/PRIVACY.md](docs/PRIVACY.md).
 
 ## Limitations
 

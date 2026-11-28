@@ -14,6 +14,11 @@ function setup() {
     activateTab: vi.fn(async () => undefined),
     disableSite: vi.fn(async () => undefined),
     feedback: { enabled: true, send: vi.fn(async () => undefined) },
+    account: {
+      status: vi.fn(async () => ({ available: true, account: null, failed: false })),
+      signIn: vi.fn(async () => ({ name: 'Ada Lovelace' })),
+      signOut: vi.fn(async () => undefined),
+    },
   };
   return { area, deps };
 }

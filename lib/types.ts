@@ -98,6 +98,18 @@ export interface BlobSettings {
   blobPosition: { x: number; y: number } | null;
 }
 
+/**
+ * Who is signed in, as far as Blob's screens need to know. The session's
+ * secret is deliberately not part of this: it is stored apart, and only the
+ * background ever reads it.
+ */
+export interface AccountInfo {
+  /** The display name on the Blob account. */
+  name: string;
+  /** When the sign-in ends, in milliseconds since 1970. */
+  expiresAt: number;
+}
+
 /** Unsent text, keyed by `new:<pageKey>` or `reply:<threadId>`. */
 export type Drafts = Record<string, string>;
 

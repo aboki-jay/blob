@@ -11,13 +11,14 @@
  * what makes it safe to accept requests from any origin (the extension has no
  * fixed one).
  *
- * Not here yet: Google sign-in (the next step), the emailed code, and the web
- * page for recipients.
+ * Signing in is by Google (google.ts checks Google's signed note). Not here
+ * yet: the emailed code, and the web page for recipients.
  */
 
 import { fingerprint } from './crypto';
 import type { Db } from './db';
-import { ApiStore, type Account, type Failure, type SharedConversation } from './store';
+import { GoogleKeys, verifyGoogleToken } from './google';
+import { ApiStore, RULES, type Account, type Failure, type SharedConversation } from './store';
 import { cleanName, isToken, parseNewShare, parseReply } from './validate';
 
 export interface Env {
@@ -28,11 +29,18 @@ export interface Env {
   TEST_SIGN_IN?: string;
   /** Where shared links point, e.g. https://blob.davidokunlola.com. Defaults to wherever the request came in. */
   PUBLIC_ORIGIN?: string;
+  /** Blob's "Sign in with Google" client id. Public. Without it there is no Google sign-in. */
+  GOOGLE_CLIENT_ID?: string;
 }
 
 export interface Deps {
   now(): number;
+  /** Google's public keys. Tests supply their own. */
+  googleKeys?: GoogleKeys;
 }
+
+/** Remembered for as long as Cloudflare keeps this copy of the server running. */
+const googleKeys = new GoogleKeys();
 
 /** The real service's address. The test-only sign-in can never work here. */
 export const PRODUCTION_HOSTS = ['blob.davidokunlola.com'];
@@ -156,7 +164,27 @@ export async function handle(request: Request, env: Env, deps: Deps = { now: Dat
       if (!name || typeof subject !== 'string' || !/^[\w.-]{1,80}$/.test(subject)) return refuse('invalid');
       const identity = { fingerprint: await fingerprint(env.FINGERPRINT_KEY ?? 'test-only-key', 'test', subject), kind: 'test', name };
       const session = unless(await store.signIn(identity, now));
-      return ok({ token: session.token, account: { name: session.account.name } });
+      return ok({ token: session.token, account: { name: session.account.name }, expiresAt: now + RULES.sessionMs });
+    }
+
+    if (path.length === 2 && path[0] === 'sign-in' && path[1] === 'google') {
+      if (!env.GOOGLE_CLIENT_ID) return refuse('not-found');
+      if (method !== 'POST') return refuse('method-not-allowed');
+      // Real identities are only ever scrambled with the real key. Without one,
+      // refuse rather than fall back to the stand-in the test sign-in uses.
+      if (!env.FINGERPRINT_KEY) {
+        console.error('blob api: FINGERPRINT_KEY is not set, so nobody can sign in');
+        return refuse('busy');
+      }
+      const body = await readJson(request, MAX_BODY.other);
+      const nonce = (body as { nonce?: unknown })?.nonce;
+      if (typeof nonce !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(nonce)) return refuse('invalid');
+      const who = await verifyGoogleToken((body as { idToken?: unknown })?.idToken, { clientId: env.GOOGLE_CLIENT_ID, nonce, now }, deps.googleKeys ?? googleKeys);
+      if (!who) return refuse('unauthorized');
+      // The name is used the first time only; after that the account keeps its own.
+      const identity = { fingerprint: await fingerprint(env.FINGERPRINT_KEY, 'google', who.subject), kind: 'google', name: cleanName(who.name) ?? 'Blob user' };
+      const session = unless(await store.signIn(identity, now));
+      return ok({ token: session.token, account: { name: session.account.name }, expiresAt: now + RULES.sessionMs });
     }
 
     // Everything below needs someone signed in.

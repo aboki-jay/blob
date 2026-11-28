@@ -28,11 +28,11 @@ Chrome's permission list is the source of truth. `syncSites` copies it to the re
 
 If Chrome refuses the permission, the popup says so and Blob stays usable on the current tab only. If Chrome refuses injection, the popup shows the reason; nothing is drawn on the page.
 
-The generated manifest asks for `activeTab`, `scripting` and `storage`, plus optional host permissions. `npm run check:manifest` fails the build if anything broader appears.
+The generated manifest asks for `activeTab`, `scripting`, `storage` and `identity` (which opens Google's sign-in window and nothing else), plus optional host permissions. It also carries a public `key`, which fixes the extension's ID. `npm run check:manifest` fails the build if anything broader appears or the ID changes.
 
 ## Storage model
 
-Everything is in extension-owned `chrome.storage.local`, under four keys:
+Everything is in extension-owned `chrome.storage.local`, under these keys:
 
 | Key | Contents |
 | --- | --- |
@@ -40,6 +40,8 @@ Everything is in extension-owned `chrome.storage.local`, under four keys:
 | `blob:drafts` | Unsent text, keyed by `new:<page>` or `reply:<thread>`. |
 | `blob:settings` | Welcome screen dismissal, Blob position and drawer appearance (Light, Dark or System). |
 | `blob:sites` | Websites with lasting access, mirrored from Chrome. |
+| `blob:account` | Only when signed in: the display name and when the sign-in ends. |
+| `blob:session` | Only when signed in: the session's secret. Read by the background alone; the page's copy of Blob reads every key above and never this one. |
 
 - **Versioned.** `blob:data` carries schema version 3. Version 2 added reactions. Version 3 adds appearance to the separate settings record, with Light as the default for existing installs. `migrate()` upgrades older data step by step. Data written by a *newer* Blob is never overwritten: the store refuses and the UI explains.
 - **One writer.** The overlay and popup never write. They send a request; the background validates it and performs it.
@@ -102,11 +104,22 @@ The only server-side piece, and the only request Blob makes with someone's words
 - With `FEEDBACK_ENDPOINT` empty, the background reports feedback as unavailable, Submit stays off, and the form offers an email link.
 - Browser tests use a stand-in relay on the fixture server, so no test sends real feedback.
 
+## Signing in
+
+Milestone 2, step 2. Optional; a guest's comments are untouched by it, and signing in uploads nothing.
+
+- **Where it runs.** In the background (`lib/account.ts`, wired up in `entrypoints/background.ts`). The popup and the overlay only ask for it with `account/sign-in`, `account/sign-out` and `account/status`. It cannot run in the popup, which closes as soon as Google's window takes focus.
+- **What happens.** `chrome.identity.launchWebAuthFlow` opens Google's sign-in window asking for `openid profile`: who this is, and nothing else. Google returns a signed note to `https://<extension id>.chromiumapp.org/`, an address only this extension receives. The background posts the note to the sharing server, which checks it (`worker/api/src/google.ts`) and answers with a session secret, the account's name and an expiry. No client secret exists anywhere.
+- **The fixed ID.** That return address contains the extension's ID, so `wxt.config.ts` puts a public key in the manifest to keep the ID the same wherever Blob is loaded.
+- **Which server.** `WXT_API_URL`, read at build time (see `.env.example`). With none, signing in reports itself unavailable, the buttons are shown switched off, and no request is made.
+- **Failure.** Closing Google's window is not an error. Anything else is "Couldn’t sign in. Try again." and the person stays a guest. A sign-in past its expiry is dropped quietly the next time anything asks.
+- **Signing out** forgets the session on the device first, then tells the server. If the server cannot be reached the device is still signed out.
+
 ## Sharing server
 
-Milestone 2, step 1. In `worker/api/`: a Cloudflare Worker with a D1 database (which is SQLite). **Built and tested, not deployed, and not yet used by the extension.** Its requests are listed in [worker/api/README.md](../worker/api/README.md); the decisions behind it are in [MILESTONE-2.md](MILESTONE-2.md).
+Milestone 2, step 1. In `worker/api/`: a Cloudflare Worker with a D1 database (which is SQLite). **Built and tested. Only a test copy is deployed; the extension uses it for signing in and nothing else yet.** Its requests are listed in [worker/api/README.md](../worker/api/README.md); the decisions behind it are in [MILESTONE-2.md](MILESTONE-2.md).
 
-- **Who someone is.** A session secret sent with each request. The database holds only a scramble of it, and a keyed scramble of the sign-in identity (Google's account number, later an email address), never the identity itself. Google sign-in is the next step; until then accounts exist only through a test-only sign-in that the real service cannot have.
+- **Who someone is.** A session secret sent with each request. The database holds only a scramble of it, and a keyed scramble of the sign-in identity (Google's account number, later an email address), never the identity itself. People sign in with Google (see "Signing in"). Tests have a test-only sign-in that the real service cannot have.
 - **Where the rules are.** In the database statements themselves (`src/store.ts`). Each action is one batch, which D1 runs as a single all-or-nothing step with nothing else in between. A reply is checked and written in the same step: is the conversation still shared, is it before the deadline, is this person within their limits, is there room. So the rules hold however many people act at the same moment, and there is no gap between checking and writing for anything to slip through.
 - **Retries.** As on the device, ids for conversations and comments are made by the client and reused on retry, so repeating a request cannot repeat its effect.
 - **Links.** A long random code, not the conversation's id. An ended, expired, mistyped or invented link all get the same answer.

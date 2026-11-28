@@ -3,6 +3,7 @@
  * tested directly; `entrypoints/background.ts` supplies the real ones.
  */
 
+import type { AccountService } from './account';
 import { parseRequest, type Response } from './messages';
 import type { FeedbackInput } from './feedback';
 import { cleanTitle, getPageInfo } from './page';
@@ -21,6 +22,8 @@ export interface HandlerDeps {
   disableSite(origin: string): Promise<void>;
   /** Feedback delivery. `enabled` is false where no relay is configured. */
   feedback: { enabled: boolean; send(input: FeedbackInput): Promise<void> };
+  /** Signing in and out. Where no sharing server is configured, it reports itself unavailable. */
+  account: AccountService;
 }
 
 export async function handleRequest(raw: unknown, sender: Sender, deps: HandlerDeps): Promise<Response> {
@@ -70,6 +73,18 @@ export async function handleRequest(raw: unknown, sender: Sender, deps: HandlerD
       case 'feedback/send':
         if (!deps.feedback.enabled) throw new BlobError('unavailable');
         await deps.feedback.send({ rating: request.rating, text: request.text });
+        return { ok: true, data: null };
+      case 'account/status':
+        // Only the popup reports an earlier failed sign-in; the page's copy of Blob shows its own as they happen.
+        return { ok: true, data: await deps.account.status(sender.fromExtensionPage) };
+      case 'account/sign-in': {
+        const account = await deps.account.signIn();
+        // Signing in answers the welcome screen's question, just as "Continue as a Guest" does.
+        await store.updateSettings({ onboarded: true }).catch(() => undefined);
+        return { ok: true, data: { account } };
+      }
+      case 'account/sign-out':
+        await deps.account.signOut();
         return { ok: true, data: null };
       case 'tab/activate':
         if (!sender.fromExtensionPage) throw new BlobError('forbidden');

@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { browser } from 'wxt/browser';
+import type { AccountStatus } from '@/lib/account';
 import type { Request, Response } from '@/lib/messages';
-import { KEYS, migrate, parseDrafts, parseSettings, parseSites } from '@/lib/storage/store';
-import { defaultSettings, emptyData, type BlobData, type BlobSettings, type Drafts, type EnabledSites } from '@/lib/types';
+import { KEYS, migrate, parseAccount, parseDrafts, parseSettings, parseSites } from '@/lib/storage/store';
+import { defaultSettings, emptyData, type AccountInfo, type BlobData, type BlobSettings, type Drafts, type EnabledSites } from '@/lib/types';
 
 /** Called when this copy of Blob has been cut off from the extension (it was updated or removed). */
 let onDisconnected: () => void = () => undefined;
@@ -36,6 +37,8 @@ export interface Stored {
   settings: BlobSettings;
   drafts: Drafts;
   sites: EnabledSites;
+  /** Who is signed in, or null for a guest. Never includes the session's secret. */
+  account: AccountInfo | null;
 }
 
 const initial: Stored = {
@@ -45,6 +48,7 @@ const initial: Stored = {
   settings: defaultSettings(),
   drafts: {},
   sites: [],
+  account: null,
 };
 
 function parse(raw: Record<string, unknown>, previous: Stored): Stored {
@@ -62,6 +66,7 @@ function parse(raw: Record<string, unknown>, previous: Stored): Stored {
     settings: parseSettings(raw[KEYS.settings]),
     drafts: parseDrafts(raw[KEYS.drafts]),
     sites: parseSites(raw[KEYS.sites]),
+    account: parseAccount(raw[KEYS.account]),
   };
 }
 
@@ -89,6 +94,50 @@ export function useStored(): Stored {
     };
   }, []);
   return stored;
+}
+
+export interface AccountControls {
+  /** False where this copy of Blob has no sharing server, so signing in is shown switched off. */
+  available: boolean;
+  account: { name: string } | null;
+  /** True while Google's window is open or the server is being asked. */
+  busy: boolean;
+  /** True after an attempt that did not work. Closing Google's window does not count. */
+  failed: boolean;
+  signIn(): Promise<void>;
+  signOut(): Promise<void>;
+}
+
+/** Signing in and out, for the page's copy of Blob. `stored` is what storage says, kept current by useStored. */
+export function useAccount(stored: AccountInfo | null): AccountControls {
+  const [available, setAvailable] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    void send<AccountStatus>({ type: 'account/status' }).then((reply) => {
+      if (alive && reply.ok) setAvailable(reply.data.available);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+  const signIn = useCallback(async () => {
+    setBusy(true);
+    setFailed(false);
+    const reply = await send({ type: 'account/sign-in' });
+    setBusy(false);
+    if (!reply.ok && reply.error !== 'cancelled') setFailed(true);
+  }, []);
+  const signOut = useCallback(async () => {
+    setBusy(true);
+    setFailed(false);
+    await send({ type: 'account/sign-out' });
+    setBusy(false);
+  }, []);
+  // A sign-in that has run its course counts as signed out, even before the background has tidied it away.
+  const account = stored && stored.expiresAt > Date.now() ? { name: stored.name } : null;
+  return { available, account, busy, failed, signIn, signOut };
 }
 
 /**

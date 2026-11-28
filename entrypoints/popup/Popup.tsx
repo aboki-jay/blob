@@ -2,12 +2,13 @@ import avatarBody from '@/assets/icons/avatar-body.svg?raw';
 import avatarHead from '@/assets/icons/avatar-head.svg?raw';
 import check from '@/assets/icons/check.svg?raw';
 import externalLink from '@/assets/icons/external-link.svg?raw';
-import logIn from '@/assets/icons/log-in.svg?raw';
+import logInIcon from '@/assets/icons/log-in.svg?raw';
 import warningArt from '@/assets/icons/warning.svg?raw';
 import { useEffect, useState } from 'react';
+import type { AccountStatus } from '@/lib/account';
 import type { Request, Response } from '@/lib/messages';
 import { cleanTitle, getPageInfo, hostLabel, originPattern, safeIconUrl, type PageInfo } from '@/lib/page';
-import { groupBySite, type SiteGroup } from '@/overlay/format';
+import { groupBySite, initials, type SiteGroup } from '@/overlay/format';
 import { KEYS, migrate, parseSettings } from '@/lib/storage/store';
 import { Icon, SiteTile, icons } from '@/overlay/ui';
 
@@ -17,8 +18,13 @@ import { Icon, SiteTile, icons } from '@/overlay/ui';
  * The first time it is opened it shows the welcome screen (Figma "Main/welcome"):
  * sign in, or continue as a guest. After that it does three things: puts Blob on
  * the page you are looking at, lets you choose "Always show" for that one
- * website, and lists the websites you have commented on. Signing in is in the
- * design but not built, so "Sign in" and "Login" are shown switched off.
+ * website, and lists the websites you have commented on.
+ *
+ * Signing in is by Google, and optional. Where this copy of Blob was built
+ * without a sharing server, "Sign in" and "Login" are shown switched off.
+ * Google's window is opened by the background, because this popup closes the
+ * moment another window takes focus; when it is opened again it shows who is
+ * signed in, or says that signing in did not work.
  */
 
 type Status =
@@ -28,6 +34,10 @@ type Status =
   | { kind: 'ready'; tabId: number; page: PageInfo; title: string; icon?: string; lasting: boolean; showing: boolean };
 
 type Note = { tone: 'info' | 'error'; text: string } | null;
+
+const SIGN_IN_FAILED = 'Couldn’t sign in. Try again.';
+/** How signing in ended, as far as the popup needs to say. */
+type SignInResult = 'signed-in' | 'cancelled' | 'failed';
 
 /** How many recent websites the popup lists: two rows of two. */
 const RECENT_LIMIT = 4;
@@ -99,13 +109,31 @@ function WelcomeArt() {
   );
 }
 
-/**
- * Shown until someone chooses how to use Blob. Signing in is not built, so the
- * only way on is as a guest.
- */
-function Welcome({ onContinue }: { onContinue: () => Promise<boolean> }) {
+/** Shown until someone chooses how to use Blob: sign in with Google, or carry on as a guest. */
+function Welcome({
+  onContinue,
+  canSignIn,
+  signInFailed,
+  onSignIn,
+}: {
+  onContinue: () => Promise<boolean>;
+  canSignIn: boolean;
+  /** True when an attempt made before the popup was reopened did not work. */
+  signInFailed: boolean;
+  onSignIn: () => Promise<SignInResult>;
+}) {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [signInError, setSignInError] = useState(signInFailed);
+
+  const signIn = async () => {
+    setBusy(true);
+    setFailed(false);
+    setSignInError(false);
+    const result = await onSignIn();
+    setBusy(false);
+    setSignInError(result === 'failed');
+  };
 
   const start = async () => {
     setBusy(true);
@@ -125,13 +153,24 @@ function Welcome({ onContinue }: { onContinue: () => Promise<boolean> }) {
             <p>Add comments to the websites you visit. Start as a guest to save your comments on this device.</p>
           </div>
           <div className="welcome__actions">
-            <button type="button" className="btn btn--primary btn--large" disabled title="Signing in isn’t available yet">
-              Sign in
-            </button>
+            {canSignIn ? (
+              <button type="button" className="btn btn--primary btn--large" onClick={() => void signIn()} disabled={busy}>
+                Continue with Google
+              </button>
+            ) : (
+              <button type="button" className="btn btn--primary btn--large" disabled title="Signing in isn’t available yet">
+                Sign in
+              </button>
+            )}
             <button type="button" className="btn btn--soft btn--large" onClick={() => void start()} disabled={busy}>
               Continue as a Guest
             </button>
           </div>
+          {signInError && (
+            <p className="note note--error" role="alert">
+              {SIGN_IN_FAILED}
+            </p>
+          )}
           {failed && (
             <p className="note note--error" role="alert">
               Blob couldn’t save that choice. Try again.
@@ -159,6 +198,8 @@ export function Popup() {
   const [onboarded, setOnboarded] = useState<boolean | null>(null);
   /** True when the welcome screen was answered just now, in this very popup. */
   const [arrived, setArrived] = useState(false);
+  /** Whether signing in is possible here, and who is signed in. Unknown until the background answers. */
+  const [account, setAccount] = useState<AccountStatus | null>(null);
 
   useEffect(() => {
     void readStatus().then(setStatus, () => setStatus({ kind: 'unsupported' }));
@@ -174,16 +215,45 @@ export function Popup() {
       // Storage could not be read: do not hold the popup on a welcome it cannot save.
       () => setOnboarded(true),
     );
+    void ask({ type: 'account/status' }).then((reply) => {
+      const answer: AccountStatus = reply.ok ? (reply.data as AccountStatus) : { available: false, account: null, failed: false };
+      setAccount(answer);
+      // An attempt that failed while this popup was closed is reported once, now.
+      if (answer.failed) setNote({ tone: 'error', text: SIGN_IN_FAILED });
+    });
   }, []);
 
-  if (status.kind === 'loading' || onboarded === null) return <main className="popup" aria-busy="true" />;
+  if (status.kind === 'loading' || onboarded === null || account === null) return <main className="popup" aria-busy="true" />;
+
+  const signIn = async (): Promise<SignInResult> => {
+    setNote(null);
+    const reply = await ask({ type: 'account/sign-in' });
+    if (reply.ok) {
+      setAccount({ ...account, account: (reply.data as { account: { name: string } }).account, failed: false });
+      return 'signed-in';
+    }
+    return reply.error === 'cancelled' ? 'cancelled' : 'failed';
+  };
 
   if (!onboarded) {
     return (
       <Welcome
+        canSignIn={account.available}
+        signInFailed={account.failed}
+        onSignIn={async () => {
+          const result = await signIn();
+          if (result === 'signed-in') {
+            // Signing in answers the welcome screen; the background has saved that.
+            setArrived(true);
+            setOnboarded(true);
+          }
+          return result;
+        }}
         onContinue={async () => {
           const reply = await ask({ type: 'settings/set', settings: { onboarded: true } });
           if (reply.ok) {
+            // A note about an earlier sign-in belongs to the welcome screen, not to what follows.
+            setNote(null);
             setArrived(true);
             setOnboarded(true);
           }
@@ -244,7 +314,28 @@ export function Popup() {
     );
   };
 
+  const logIn = async () => {
+    setBusy(true);
+    const result = await signIn();
+    setBusy(false);
+    if (result === 'failed') setNote({ tone: 'error', text: SIGN_IN_FAILED });
+  };
+
+  const signOut = async () => {
+    setBusy(true);
+    setNote(null);
+    const reply = await ask({ type: 'account/sign-out' });
+    setBusy(false);
+    if (reply.ok) {
+      setAccount({ ...account, account: null });
+      setNote({ tone: 'info', text: 'Signed out. Your comments are still on this device.' });
+    } else {
+      setNote({ tone: 'error', text: 'Couldn’t sign out. Try again.' });
+    }
+  };
+
   const recent = sites.slice(0, RECENT_LIMIT);
+  const who = account.account;
 
   return (
     <main className={arrived ? 'popup popup--arrived' : 'popup'}>
@@ -261,13 +352,22 @@ export function Popup() {
           ) : (
             <span />
           )}
-          <span className="chip" title="Guest. Only you can see your comments. They are stored on this device and are not backed up.">
-            <span className="chip__avatar" aria-hidden="true">
-              <Icon svg={avatarHead} className="chip__head" />
-              <Icon svg={avatarBody} className="chip__body" />
+          {who ? (
+            <span className="chip chip--account" title={`Signed in as ${who.name}. Only you can see your comments. They are stored on this device and are not backed up.`}>
+              <span className="chip__initials" aria-hidden="true">
+                {initials(who.name)}
+              </span>
+              <span className="chip__name">{who.name}</span>
             </span>
-            Guest
-          </span>
+          ) : (
+            <span className="chip" title="Guest. Only you can see your comments. They are stored on this device and are not backed up.">
+              <span className="chip__avatar" aria-hidden="true">
+                <Icon svg={avatarHead} className="chip__head" />
+                <Icon svg={avatarBody} className="chip__body" />
+              </span>
+              Guest
+            </span>
+          )}
         </div>
 
         <div className="hero">
@@ -338,10 +438,22 @@ export function Popup() {
           <Icon svg={icons.mascot} />
           Blob
         </span>
-        <button type="button" className="footer__login" disabled title="Signing in isn’t available yet">
-          <Icon svg={logIn} />
-          Login
-        </button>
+        {who ? (
+          <button type="button" className="footer__login footer__login--out" onClick={() => void signOut()} disabled={busy}>
+            <Icon svg={logInIcon} />
+            Sign out
+          </button>
+        ) : account.available ? (
+          <button type="button" className="footer__login" onClick={() => void logIn()} disabled={busy} title="Sign in with Google">
+            <Icon svg={logInIcon} />
+            Login
+          </button>
+        ) : (
+          <button type="button" className="footer__login" disabled title="Signing in isn’t available yet">
+            <Icon svg={logInIcon} />
+            Login
+          </button>
+        )}
       </footer>
     </main>
   );

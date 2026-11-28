@@ -13,4 +13,6 @@ Blob's own code is MIT licensed (see [LICENSE](LICENSE)). The built extension al
 
 The full licence texts ship inside each package under `node_modules/` after `npm install`.
 
+The revised Figma picker uses six variations of the project's Blob mascot. The previous design review used animal illustrations from [Twemoji v14.0.2](https://github.com/twitter/twemoji/tree/v14.0.2/assets/svg), by Twitter, Inc. and other contributors, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
 Only add assets and dependencies that can be redistributed. Access to the Figma file does not by itself grant the right to redistribute everything in it.

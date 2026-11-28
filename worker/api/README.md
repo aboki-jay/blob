@@ -2,7 +2,7 @@
 
 A Cloudflare Worker with a D1 database. It is what lets someone share a comment and someone else read it and reply. It is Milestone 2's server; the plan and its decisions are in [docs/MILESTONE-2.md](../../docs/MILESTONE-2.md).
 
-**It is not deployed, and nothing in the extension talks to it yet.** This is step 1 of the milestone: the server, its rules and their tests, with no interface.
+**Only a test copy is deployed.** The extension uses it for one thing so far, signing in with Google (step 2 of the milestone), and only in a copy of Blob built with the test copy's address.
 
 ## What it does today
 
@@ -12,6 +12,7 @@ Everything is JSON under `/api/v1`. Someone signed in sends their session secret
 | --- | --- | --- |
 | `GET /health` | Says it is up. Touches no data. | Anyone |
 | `GET /me`, `PATCH /me`, `DELETE /me` | Your display name; change it; delete your account and everything of yours on the server | Signed in |
+| `POST /sign-in/google` | Signs in with a note from Google (`{ idToken, nonce }`) and returns a session secret, the account's name and when the session ends | Anyone Google vouches for |
 | `POST /sign-out` | Ends this session | Signed in |
 | `POST /shares` | Shares a conversation and returns its link | Signed in |
 | `GET /shares` | What you are sharing now | Signed in |
@@ -21,7 +22,17 @@ Everything is JSON under `/api/v1`. Someone signed in sends their session secret
 | `DELETE /shares/<code>` | Stops sharing: the link dies and the server's copy is deleted | The owner |
 | `POST /test/sign-in` | A sign-in for tests. Does not exist on the real service. | See below |
 
-Not here yet: Google sign-in (step 2), the web page for recipients (step 4), Save to History (step 6) and the emailed code (step 7).
+Not here yet: the web page for recipients (step 4), Save to History (step 6) and the emailed code (step 7).
+
+## Signing in with Google
+
+[src/google.ts](src/google.ts). The extension opens Google's sign-in window and sends back the signed note Google gives it. The server believes the note only if all of these hold:
+
+- Google signed it, checked against the public keys Google publishes. The keys are remembered between requests; a note naming a key not seen before causes one fresh look, at most once a minute.
+- It was made for Blob: its audience is `GOOGLE_CLIENT_ID`, set in `wrangler.jsonc`. A client id is public. There is no client secret.
+- It has not expired, and it carries the one-time value (`nonce`) the extension made for this sign-in.
+
+Then Google's account number is scrambled with `FINGERPRINT_KEY` and looked up; the first time, an account is made with the name Google gave. The note itself is not stored. Without `GOOGLE_CLIENT_ID` the request does not exist (404). Without `FINGERPRINT_KEY` it refuses everyone, rather than scramble real identities with a stand-in key.
 
 ## The rules, and where they live
 
@@ -98,7 +109,7 @@ npx wrangler deploy --env test
 
 Then the walk-through and the load test above. Wrangler warns that `PUBLIC_ORIGIN` is not copied to the test copy; that is intended, so the test copy makes links at its own address.
 
-The test copy has no `FINGERPRINT_KEY`; its test-only sign-in uses a fixed stand-in. The real service needs one before real sign-in exists:
+The test copy has a `FINGERPRINT_KEY`, made at random on 28 November 2026 and sent straight to Cloudflare; nobody has seen it and it is written nowhere. Replacing it would make the test copy forget who everyone is, which for a test copy is harmless. The real service needs its own before anyone can sign in:
 
 ```bash
 npx wrangler secret put FINGERPRINT_KEY

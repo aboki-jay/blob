@@ -4,7 +4,7 @@ Last updated: 28 November 2026
 
 Milestone 1 implements local guest comments. On 28 November 2026 the maintainer reported that Milestone 1 had been checked in Chrome and accepted it. Which steps of the manual walkthrough were covered was not written down, so the "Not verified" list below is left as it was. Its pull request was merged into `main` on 28 November 2026.
 
-Milestone 2 (shared threads) is in progress on the branch `milestone-2-shared-threads`. Step 1 is built: the sharing server in `worker/api/`, its access rules, and the 150-person load test, which passed against a test copy on Cloudflare on 28 November 2026. The real service is not deployed and the extension does not use any server yet, so nothing has changed for anyone using Blob. See "Milestone 2, step 1" below.
+Milestone 2 (shared threads) is in progress on the branch `milestone-2-shared-threads`. Step 1 is built: the sharing server in `worker/api/`, its access rules, and the 150-person load test, which passed against a test copy on Cloudflare on 28 November 2026. Step 2 is built too: signing in and out with Google, in the popup and the drawer. It has passed its automated tests with stand-ins for Google and has **not yet been tried with a real Google account**; that needs one address added to the Google client (see "Milestone 2, step 2" below). The real service is not deployed. A copy of Blob built without a sharing server's address, which is every copy except the maintainer's own, behaves exactly as before with signing in shown switched off.
 
 ## Approved design review
 
@@ -84,6 +84,7 @@ How it was verified:
 | Every kind of request, once each, against the test copy on Cloudflare (`npm run test:smoke`, 41 steps) | Pass, after one fix. The first deploy failed at deleting an account: Cloudflare's database refuses a text pattern longer than 50 characters, which neither the stand-in nor `wrangler dev` does. The statement no longer uses a pattern, and the stand-in now refuses them. |
 | **The 150-person load test against the test copy on Cloudflare**, spread over two real minutes, with the one-second pass mark (`--real-time --judge-time`), run twice | **Pass, both times.** No request failed, no reply lost or doubled. 95 in 100 reads arrived within 392 and 446 ms; 95 in 100 replies within 446 and 494 ms. Figures are in [MILESTONE-2.md](MILESTONE-2.md), "Load test results so far". |
 | The same with every wave of 150 fired at the same instant (harsher; times not judged) | Pass on correctness. Responses queue to about 1.4 seconds. |
+| The agreed load test again, twice, the same evening after Google sign-in was added to the server | Pass both times: nothing failed, lost or doubled. Slower than the afternoon: 95 in 100 reads within 966 and 870 ms, replies within 929 and 834 ms. A request that touches no database took 632 ms at the same mark straight afterwards, so the extra time was the connection, not the server. Details in MILESTONE-2.md. |
 
 The load test now ends with all 150 people deleting their accounts, so the test copy is left empty; the database was counted afterwards and held nothing.
 
@@ -91,7 +92,7 @@ Not verified:
 
 - The timer that deletes expired conversations has only been run by calling it directly, and its three statements by hand on Cloudflare's database (accepted). Cloudflare's scheduler is set to run it every 15 minutes on the test copy, but no run of it was watched.
 - The Cloudflare timings are from one afternoon, one connection and an empty database. Nothing is known about other regions or a database holding months of conversations.
-- The test copy has no `FINGERPRINT_KEY` secret; the test-only sign-in uses a fixed stand-in key. The real service must have its own before real sign-in exists.
+- The real service has no `FINGERPRINT_KEY` secret yet, and must have its own before anyone can sign in to it. (The test copy was given a random one on 28 November 2026.)
 - The local timings in MILESTONE-2.md come from one development machine and say nothing about production.
 
 Decisions made while building, for the maintainer to know:
@@ -102,6 +103,48 @@ Decisions made while building, for the maintainer to know:
 - The first comment of a shared conversation cannot be deleted on its own. Stopping sharing is how a conversation is taken down.
 - Requests live under `/api/v1`, leaving `/t/<code>` free for the recipient's page.
 
+## Milestone 2, step 2: signing in
+
+Built 28 November 2026. The four decisions behind it are in [MILESTONE-2.md](MILESTONE-2.md), "Google sign-in decisions".
+
+What exists:
+
+- **Continue with Google** on the welcome screen of the popup and of the drawer, in place of the switched-off "Sign in". **Login** in the popup's footer and **Sign in with Google** in the drawer's profile menu do the same for someone already using Blob as a guest.
+- Signed in: the popup shows the name and its initials where "Guest" was, and **Sign out** where "Login" was. The drawer's profile shows the initials, the name, and "Signed in · comments stay on this device", with **Sign out** in its menu.
+- Signing in uploads nothing. Comments stay on the device, signed in or not, until sharing is built.
+- A fixed extension ID, `afckmoackeidmenkdkpegmhfjcbnkdac`, and one new permission, `identity`. Chrome shows no install warning for it.
+- On the server: `POST /api/v1/sign-in/google`, which checks Google's signed note before starting a session.
+- The test copy on Cloudflare has this, and its own random `FINGERPRINT_KEY`.
+- The maintainer's local build points at the test copy through `.env.local`, which Git ignores. CI and anyone else's build have no server address, so signing in is switched off there.
+
+How it was verified:
+
+| Check | Result |
+| --- | --- |
+| Server: Google sign-in (`tests/unit/api-google.test.ts`, 20 tests) | Pass. The tests play Google's part with their own signing keys; the server's checking code is the real one. Accepted: a note signed for Blob; the same person recognised again with the name they chose kept. Refused: a note for another app, a note signed by someone else, a note altered after signing, an unsigned note, an expired or future-dated one, one from another issuer, one answering a different sign-in. Also: only a scramble of the Google account number is stored; no client id means no such request; no scrambling key means everyone is refused; Google's keys are fetched once and looked up again when Google changes them. |
+| Extension: signing in and out (`tests/unit/account.test.ts`, 30 tests) | Pass. With stand-ins for Google's window and the server. Covers: Google is asked for `openid profile` only; comments are neither changed nor sent; closing the window changes nothing; every kind of failure leaves the person a guest; the secret is stored apart from the name and never returned to a screen; expiry signs out quietly; signing out works with no connection. |
+| Browser tests with stand-ins (4 new, in `npm run test:e2e:harness`) | Pass. The popup's welcome, the signed-in popup, staying signed in after reopening, a very long name, signing out; closing Google's window; a failure and a retry; the drawer's welcome and profile menu; expiry; and a copy with no server staying switched off. |
+| The test copy on Cloudflare | The new request is deployed. A well-formed forged note, a note for another app, an unsigned note and nonsense were each refused with 401, which also shows the server can fetch Google's real keys from Cloudflare. `npm run test:smoke` passed again afterwards (41 steps). |
+| `npm run check` | Pass: 165 unit tests, the build, the manifest check (now `activeTab`, `identity`, `scripting`, `storage` and the fixed ID) and the worker check. |
+| Screens looked at | Screenshots 24 to 28 in `docs/screenshots/`, made with `node scripts/sign-in-screenshots.mjs` using the stand-ins. |
+
+Not verified:
+
+- **A real sign-in: reported working, 28 November 2026.** The maintainer loaded the build in Chrome, signed in with Google and said it worked. Which of the six hand steps were covered (reopening the popup, the drawer's profile menu, signing out) was not written down. The test copy's database agrees as far as it can: one Google identity, one account, one live session, and no shared conversations or comments, so nothing but the sign-in reached the server. A live session remaining means either sign-out was not tried, or they signed in again afterwards; the count cannot tell which. Before that: the maintainer added `https://afckmoackeidmenkdkpegmhfjcbnkdac.chromiumapp.org/` to the Google client's **Authorised redirect URIs** on 28 November 2026, and Google accepts it: asked for Blob's sign-in page with that address, Google showed its sign-in page; asked with a made-up address, it showed its error page (checked from the command line, without signing in). No agent has watched a real sign-in; this rests on the maintainer's report and the database count.
+- The extension in real Chrome with the new permission and fixed ID: not loaded by hand, and the real-extension browser tests have not run on CI since this change.
+- Whether Chrome keeps the background alive for someone who leaves Google's window open for many minutes.
+- The signed-in looks were built from Blob's existing pieces, not from a Figma frame. The Approved for Implementation page was not consulted for signed-in states in this step, so a design review is still owed.
+
+Known gaps, on purpose:
+
+- **The bottom navigation works with sign-in but is not yet drawn to the design.** The maintainer split the work on 28 November 2026: the interface is a separate pass (Codex), from the Figma frames [Expanded view/Active user](https://www.figma.com/design/Fcy1Fpb2zNZALUhRbNjkUC/Blob?node-id=271-7154) and [Collapsed view/Guest](https://www.figma.com/design/Fcy1Fpb2zNZALUhRbNjkUC/Blob?node-id=271-7183); the function is done here. What works now, covered by a browser test with stand-ins: a guest's **Sign in** control signs in (it stays switched off where Blob has no server); a failure says "Couldn’t sign in. Try again."; once signed in the avatar shows the person's initials and Sign in goes; expanded and signed in, **Resolved** shows the real number of resolved conversations on the device. `GuestNav` in `overlay/components.tsx` is given `account` and `resolvedCount`, described in its comment. Left for the interface pass:
+  - The guest's Sign in control appearing when the avatar is **pointed at** (it appears on click and keyboard today), and the frames' exact sizes, spacing and colours. The initials, the count and the failure message use plain placeholder styles (`.nav-initials`, `.nav-count`, `.nav-note`).
+  - **The frame shows a count beside Inbox. There is no Inbox**: it is outside Milestone 2, so there is no number to show and none must be invented. Inbox stays switched off, without a count, until it is built.
+  - What the signed-in avatar does when pressed is not in the frame; today it does nothing, and signing out is in the drawer's profile menu and the popup.
+- Comments still show the guest "G" beside them when signed in, because they are still local guest comments.
+- Changing the display name, the Google photo and deleting the account are step 6. Until then PRIVACY.md says to write to the project to have a server account deleted.
+- A build for the Chrome Web Store must leave the manifest `key` out. Nothing does that yet, because publishing is not in scope.
+
 ## What was verified, and how
 
 | Check | Result |
@@ -110,7 +153,7 @@ Decisions made while building, for the maintainer to know:
 | `npm run typecheck` | Passes. |
 | `npm test` | 114 unit tests pass (28 November 2026). 35 of them are the sharing server: its access rules, the 150-person load test, and a test that breaks the server on purpose to prove the load test notices. The rest: page identity and URL sanitising, storage (reload persistence, failed writes, duplicate-safe retry, concurrent updates, schema versions and the upgrade from version 1, reactions), request validation and permissions, anchoring (repeated text, moved target, removed target, private fields), and the feedback relay's logic with a stand-in for Cloudflare's email service. |
 | `npm run build` | Production build succeeds. |
-| `npm run check:manifest` | Generated manifest asks only for `activeTab`, `scripting`, `storage`, with optional per-site access. No `host_permissions`, `content_scripts` or `web_accessible_resources`. |
+| `npm run check:manifest` | Generated manifest asks only for `activeTab`, `identity`, `scripting`, `storage`, with optional per-site access, and has the fixed ID. No `host_permissions`, `content_scripts` or `web_accessible_resources`. |
 | `npm run test:e2e:harness` | 30 browser tests pass, 1 skipped (a popup test that needs the real extension); last run 28 November 2026, including the first-time welcome in the popup, the drawer's close button, scrolling while choosing, reactions, keyboard use of the card, and motion (fading out, pressing, the single greeting, reduced motion). These run the real built overlay script in headless Chromium on the fixture pages, with stand-in extension APIs. Covered: the guest journey through reload, reply, resolve and reopen; separate pages on one website; History grouping; repeated text, moved and removed targets, reattach; Escape; failed save and retry; nothing typed into the page being stored; single-page app navigation; docked tab movement and keyboard use; guest profile, feedback and navigation at 360px; host-page style conflicts; delete confirmation; removal when site access is lost. |
 | `npm run test:e2e` on CI | First run (pull request 1): the real built extension in Chromium, 11 of 12 passed, including the popup test. The one failure was a pin-order assumption: Chrome's storage returns saved items in alphabetical key order, not saving order. Pins are now ordered by number, and the harness mimics Chrome's ordering so this class of mistake fails locally too. Later runs passed. The latest, run 4 on commit `a231d7a` (27 November 2026: popup rebuild, 450 x 500 popup, feedback relay), reported success for both jobs, "Types, unit tests, build" and "Browser tests". Only the pass or fail result was read; the logs need a GitHub sign-in, so the test count and whether any test passed only on its retry were not checked. **Run 5, on commit `11fc4cb` (popup welcome, reactions, close effect, scroll fix), failed** in the first browser-test step, the stand-in run that passes on the development machine, so the real-extension step never ran. Runs 6 and 7 failed the same way. The cause, read from the log once the maintainer signed in: the new reactions test pressed a pill to remove it and then checked the remaining pill's text. On CI's faster machine the check ran a few milliseconds before Blob redrew, found two pills, and that kind of check fails at once on two matches instead of waiting. Blob itself was behaving correctly: the reaction was removed from storage and the card redrew a moment later. The test now waits for the pill count first. Two things tried before the log was read turned out not to be the cause: waiting for animations before measuring (kept, it is still sound) and the test page's fonts. Browser tests now also print what Blob was showing whenever a test fails (focus, error messages, positions, requests sent, reactions stored), which is how this was found. **Run 8, on `74030a1`, passed both steps**: stand-in run 24 passed and 1 skipped; real-extension run 20 passed and 5 skipped; no retries. |
 | Visual comparison with Figma | Screenshots in `docs/screenshots/` were compared by eye with the welcome, empty, composer, conversation and History frames. |
@@ -180,6 +223,10 @@ Also worth trying: refuse the permission prompt in step 6 (the popup should say 
 
 ## Decisions pending
 
+Milestone 2 sign-in design includes switching from a pending code to Google, confirming the active account and choosing a display name at the first email-account contribution. Email-only accounts use initials. The [Google picker](https://www.figma.com/design/Fcy1Fpb2zNZALUhRbNjkUC/Blob?node-id=391-3370) defaults to initials and offers **Use my Google photo**. A [later change at Google](https://www.figma.com/design/Fcy1Fpb2zNZALUhRbNjkUC/Blob?node-id=393-3439) leaves the chosen photo in place until the author changes it. A [temporary load failure](https://www.figma.com/design/Fcy1Fpb2zNZALUhRbNjkUC/Blob?node-id=393-3371) displays initials and preserves the choice. The [six Blob characters](https://www.figma.com/design/Fcy1Fpb2zNZALUhRbNjkUC/Blob?node-id=383-3366) are deferred beyond Milestone 2. The revision also covers an [earlier comment after a rename](https://www.figma.com/design/Fcy1Fpb2zNZALUhRbNjkUC/Blob?node-id=386-3366) and [posting after an avatar save fails](https://www.figma.com/design/Fcy1Fpb2zNZALUhRbNjkUC/Blob?node-id=386-3436). These are design states for implementation.
+
+Milestone 2 sign-in design now covers the fifth wrong code, retrying the same verification after a lost response, and a link expiring during sign-in. These are approved design outcomes. [Sign-in recovery](MILESTONE-2.md#sign-in-screens-and-recovery-28-november-2026)
+
 The maintainer approved the [Milestone 2 sign-in screens and recovery rules](MILESTONE-2.md#sign-in-screens-and-recovery-28-november-2026), including reopening the popup, changing the email address and replacing a code after a successful resend.
 
 On 28 November the maintainer approved per-link expiry for Milestone 2. The default is **Until I stop sharing**, with **7 days**, **14 days** and **30 days** as options (14 days was added later the same day). Expiry has the same effect as Stop sharing. Sharing again always creates a fresh link. Previous links and their saved entries stay closed.
@@ -196,9 +243,13 @@ Milestone 2 History, distribution and the shared-link address were settled on 28
 Milestone 1 is accepted by the maintainer. Close it out, then begin Milestone 2. Do not write Milestone 2 code before step 2 is settled.
 
 1. Merge the Milestone 1 pull request. CI is green on `c452833` (run 10, 28 November 2026), read from the log: stand-in run 30 passed and 1 skipped, real-extension run 25 passed and 6 skipped, no retries. Merging is the maintainer's decision; do not merge without being asked.
-2. The open items in [MILESTONE-2.md](MILESTONE-2.md) were all settled with the maintainer by 28 November 2026; its "Still to confirm" list is empty. What remains before step 3 is for the maintainer to create the Google sign-in client and the D1 database it lists. (The Resend account is only needed for the last step.)
+2. The initial sharing decisions were settled with the maintainer on 28 November 2026. The [remaining avatar questions](MILESTONE-2.md#still-to-confirm) concern the sign-in design. What remains before step 3 is for the maintainer to create the Google sign-in client and the D1 database it lists. (The Resend account is only needed for the last step.)
 3. Step 1 of Milestone 2 is built on the branch `milestone-2-shared-threads`, and the load test passed against the test copy on Cloudflare on 28 November 2026 (see "Milestone 2, step 1" above). Next:
-   - **Step 2: sign in and sign out in the extension**, with Google sign-in. It needs the maintainer's Google Cloud project with a "Sign in with Google" client. It adds the `identity` permission, so the manifest check changes on purpose.
+   - **Step 2 (sign in and sign out) is built** (see "Milestone 2, step 2" above). To finish it:
+     1. The maintainer adds `https://afckmoackeidmenkdkpegmhfjcbnkdac.chromiumapp.org/` to the Google client's Authorised redirect URIs.
+     2. Reload `.output/chrome-mv3` in `chrome://extensions` (its ID should read `afckmoackeidmenkdkpegmhfjcbnkdac`), sign in with a Google account on the test list, close and reopen the popup, sign out. Record what happened here.
+     3. A design review of the signed-in popup and profile menu against Figma.
+   - **Then step 3: share a comment**, choose its expiry, copy the link and stop sharing. This is the first step in which a comment leaves the device.
    - After any change to the server: `npm run check`, redeploy the test copy, `npm run test:smoke` against it, then the load test with `--real-time --judge-time`. Commands are in [worker/api/README.md](../worker/api/README.md).
 
 Earlier notes, kept for the record:

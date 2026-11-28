@@ -3,7 +3,7 @@ import { describeElement } from '@/lib/anchor';
 import { newId } from '@/lib/messages';
 import { siteEnabled, type PageInfo } from '@/lib/page';
 import type { AnchorDescriptor } from '@/lib/types';
-import { send, useDraft, useStored, type Stored } from './client';
+import { send, useAccount, useDraft, useStored, type Stored } from './client';
 import { Bar, Drawer, GuestNav, Outline, Picker, Pin, type SavePhase, type Section } from './components';
 import { useAnchors, useEscape, usePage } from './hooks';
 import { FeedbackDraftProvider } from './feedback';
@@ -99,6 +99,7 @@ function PageLayer({
   const [spot, setSpot] = useState<string | null>(null);
   const [draft, setDraft] = useDraft(`new:${page.key}`, drafts, loaded);
   const blobRef = useRef<HTMLButtonElement>(null);
+  const account = useAccount(stored.account);
 
   // Sorted by pin number. Chrome's storage does not keep the order things were
   // saved in, so without this the pins' keyboard order would be arbitrary.
@@ -111,6 +112,8 @@ function PageLayer({
   );
   const located = useAnchors(pageThreads);
   const openCount = pageThreads.filter((thread) => thread.status === 'open').length;
+  // Every resolved conversation on this device: what the Resolved view lists.
+  const resolvedCount = useMemo(() => Object.values(data.threads).filter((thread) => thread.status === 'resolved').length, [data]);
 
   // Closing the drawer hands keyboard focus back to the tab. The tab only exists
   // once the drawer has closed, so this waits for that rather than guessing how
@@ -262,7 +265,7 @@ function PageLayer({
   } else if (!loaded) {
     content = <div className="pane" aria-busy="true" />;
   } else if (!settings.onboarded) {
-    content = <Welcome onContinue={() => void send({ type: 'settings/set', settings: { onboarded: true } })} />;
+    content = <Welcome account={account} onContinue={() => void send({ type: 'settings/set', settings: { onboarded: true } })} />;
   } else if (view.name === 'thread' && thread) {
     const from = view.from;
     content = (
@@ -343,7 +346,7 @@ function PageLayer({
       {spotElement && <Outline element={spotElement} pulse />}
 
       {mode.kind === 'select' && (
-        <GuestNav onExit={() => setMode({ kind: 'idle' })} onResolved={() => {
+        <GuestNav account={account} resolvedCount={resolvedCount} onExit={() => setMode({ kind: 'idle' })} onResolved={() => {
           setMode({ kind: 'idle' });
           setView({ name: 'history', tab: 'resolved' });
           setOpen(true);
@@ -403,6 +406,7 @@ function PageLayer({
         {open && (
           <Drawer
             theme={settings.theme}
+            account={account}
             section={section}
             onSection={(next) => setView(next === 'history' ? { name: 'history', tab: 'websites' } : { name: 'activity' })}
             onClose={closeDrawer}

@@ -40,8 +40,8 @@ describe('signing in', () => {
     expect(dump).toContain('Ada Lovelace'); // the display name is kept, on purpose
     expect(dump).not.toContain('ada.private.identity');
     expect(dump).not.toContain(token);
-    // The answer carries the name and the secret, and no account id.
-    expect(answer.body).toEqual({ ok: true, token, account: { name: 'Ada Lovelace' } });
+    // The answer carries the name, the secret and when the sign-in ends, and no account id.
+    expect(answer.body).toEqual({ ok: true, token, account: { name: 'Ada Lovelace' }, expiresAt: START + 30 * DAY });
   });
 
   it('is the same account next time, and two first sign-ins at once make one account', async () => {

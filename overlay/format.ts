@@ -43,6 +43,14 @@ export function lastEvent(thread: Thread): string {
   return 'You added a comment';
 }
 
+/** Up to two letters for an avatar: the first letters of the first and last words of a name. */
+export function initials(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  const first = [...(words[0] ?? '')][0] ?? '';
+  const last = words.length > 1 ? ([...(words.at(-1) ?? '')][0] ?? '') : '';
+  return (first + last).toUpperCase() || '?';
+}
+
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 export interface PageGroup {

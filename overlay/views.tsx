@@ -3,7 +3,7 @@ import laugh from '@/assets/icons/laugh.svg?raw';
 import { newId } from '@/lib/messages';
 import { hostLabel, type PageInfo } from '@/lib/page';
 import type { BlobData, Drafts, Thread } from '@/lib/types';
-import { send, useDraft } from './client';
+import { send, useDraft, type AccountControls } from './client';
 import type { SavePhase } from './components';
 import { byRecent, dayLabel, groupBySite, lastEvent, pageName, plural, shortTime, stamp } from './format';
 import { pageIcon, type Located } from './hooks';
@@ -11,7 +11,7 @@ import { Avatar, Button, Icon, Notice, SiteCard, StorageNote, icons } from './ui
 
 /* ---------- Welcome ---------- */
 
-export function Welcome({ onContinue }: { onContinue: () => void }) {
+export function Welcome({ onContinue, account }: { onContinue: () => void; account: AccountControls }) {
   return (
     <div className="pane pane--center">
       <div className="empty" style={{ width: 'min(304px, 100%)' }}>
@@ -36,10 +36,21 @@ export function Welcome({ onContinue }: { onContinue: () => void }) {
           </p>
         </div>
         <div className="stack gap12" style={{ width: 'min(268px, 100%)' }}>
-          <Button block disabled title="Accounts are unavailable in the local guest version">Sign in</Button>
+          {account.available ? (
+            <Button block disabled={account.busy} onClick={() => void account.signIn()}>
+              Continue with Google
+            </Button>
+          ) : (
+            <Button block disabled title="Accounts are unavailable in the local guest version">Sign in</Button>
+          )}
           <Button variant="soft" block onClick={onContinue}>
             Continue as a Guest
           </Button>
+          {account.failed && (
+            <p className="t12 danger" role="alert">
+              Couldn’t sign in. Try again.
+            </p>
+          )}
         </div>
       </div>
     </div>

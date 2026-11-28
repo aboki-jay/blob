@@ -4,6 +4,7 @@
  * a clock the test controls.
  */
 
+import type { GoogleKeys } from '../../worker/api/src/google';
 import { handle, type Env } from '../../worker/api/src/index';
 import { createTestDb, type TestDb } from './d1';
 import { anchor, id } from './helpers';
@@ -22,6 +23,8 @@ export interface Server {
   env: Env;
   /** The server's idea of the time. Move it forward to test deadlines. */
   clock: { now: number };
+  /** Stand-in for Google's public keys, for tests of Google sign-in. */
+  googleKeys?: GoogleKeys;
   call(method: string, path: string, options?: { token?: string; body?: unknown; host?: string; rawBody?: string }): Promise<Reply>;
   /** Signs a test person in and returns their session secret. */
   signIn(name: string): Promise<string>;
@@ -41,7 +44,7 @@ export function createServer(overrides: Partial<Env> = {}): Server {
       const body = options.rawBody ?? (options.body === undefined ? undefined : JSON.stringify(options.body));
       if (body !== undefined) headers['content-type'] = 'application/json';
       const request = new Request(`http://${options.host ?? 'localhost'}/api/v1${path}`, { method, headers, body });
-      const response = await handle(request, env, { now: () => clock.now });
+      const response = await handle(request, env, { now: () => clock.now, googleKeys: server.googleKeys });
       const text = await response.text();
       return { status: response.status, body: text ? JSON.parse(text) : { ok: response.ok } };
     },

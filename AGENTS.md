@@ -39,10 +39,11 @@ Details in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Keep these separate:
 | Anchoring | `lib/anchor/` | No storage or rendering code. Never read form values or editable content. Prefer "unavailable" to a wrong pin. |
 | Site access | `lib/sites.ts`, `entrypoints/background.ts`, `entrypoints/popup/` | `activeTab` is temporary; lasting access is an optional per-site permission. |
 | Overlay UI | `overlay/`, `entrypoints/overlay.ts` | Lives in a Shadow Root. Sizes in px, not rem. Everything added to a page is removed on unmount. |
+| Signing in | `lib/account.ts`, wired in `entrypoints/background.ts` | Runs in the background only. Asks Google for `openid profile` and nothing more. The session's secret lives under `SESSION_KEY`, outside `KEYS`, and is never sent to the popup or the overlay. No client secret anywhere. With no `WXT_API_URL` at build time it is unavailable and makes no request. |
 | Shared input checks | `lib/input.ts` | Used by both the extension and the sharing server. No browser, storage or network code. |
 | Sharing server | `worker/api/` | Access rules live in the database statements in `src/store.ts`, each action one batch. Every input is checked again in `src/validate.ts`. The test-only sign-in must stay impossible on the real service; `npm run check:worker` enforces the configuration. Keep the 150-person load test passing (`npm test`). No `LIKE` or `GLOB` in statements: Cloudflare's database refuses long patterns. |
 
-The overlay script is not a manifest content script. It is injected on a toolbar click or registered at runtime for granted sites. Do not add `content_scripts`, `host_permissions` or `web_accessible_resources`; `npm run check:manifest` fails if they appear.
+The overlay script is not a manifest content script. It is injected on a toolbar click or registered at runtime for granted sites. Do not add `content_scripts`, `host_permissions`, `web_accessible_resources` or an `oauth2` section; `npm run check:manifest` fails if they appear, or if the manifest `key` that fixes the extension's ID changes.
 
 Prefer small, readable modules over speculative abstractions. One extension project until a later milestone needs more.
 
@@ -67,6 +68,6 @@ Design tokens live at the top of `overlay/style.css` and mirror the Figma variab
 
 ## Repository hygiene
 
-- Never commit secrets, build output, browser profiles or personal test data.
+- Never commit secrets, build output, browser profiles or personal test data. The test copy's address goes in `.env.local` (ignored), never in a committed file: it contains the Cloudflare account's name.
 - Only add assets and dependencies that can be redistributed; record them in [THIRD_PARTY.md](THIRD_PARTY.md).
 - Keep documentation concise and consistent with the code. Update docs/STATUS.md at the end of each piece of work.

@@ -1077,6 +1077,14 @@ textarea::placeholder {
 .profile-menu { position: absolute; bottom: 60px; right: 20px; width: min(310px, calc(100% - 40px)); background: var(--bg-base); color: var(--text); border: 1px solid var(--border-soft); box-shadow: var(--shadow-e3); border-radius: 16px; padding: 8px; z-index: 2; }
 .profile-id, .profile-menu > button, .theme-choices { display: flex; gap: 10px; align-items: center; padding: 10px; }
 .profile-id p { font-size: 12px; color: var(--text-secondary); }
+/* A long name is cut short with an ellipsis rather than widening the menu. */
+.profile-who { min-width: 0; }
+.profile-who strong { display: block; }
+/* Sign in / Sign out, under the appearance choices. The same arrow serves both, turned round for leaving. */
+.profile-account { width: 100%; border-top: 1px solid var(--border-soft); color: var(--primary); font-weight: 500; }
+.profile-account:disabled { opacity: 0.45; cursor: not-allowed; }
+.profile-account .icon svg { width: 16px; height: 16px; }
+.icon--flip svg { transform: scaleX(-1); }
 .theme-choices { border-top: 1px solid var(--border-soft); flex-wrap: wrap; }
 .theme-choices button { flex: 1; display: inline-flex; gap: 5px; align-items: center; justify-content: center; padding: 4px; border-radius: 6px; }
 .theme-choices .icon svg { width: 16px; height: 16px; }
@@ -1145,6 +1153,11 @@ textarea::placeholder {
   border-radius: inherit;
   background: var(--bg-fill4);
 }
+/* Signed in: initials in the avatar's place, and a count beside Resolved. Plain on purpose; the design pass will shape them. */
+.nav-initials { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--primary-focus); color: var(--primary); font-size: 12px; font-weight: 600; }
+.nav-count { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; background: var(--bg-fill2); font-size: 12px; }
+/* Said when signing in from here did not work. Sits under the bar like the name pills. */
+.nav-note { position: absolute; left: 50%; top: calc(100% + 9px); transform: translateX(-50%); padding: 4px 10px; border-radius: 12px; background: var(--bg-base); color: var(--error-text); font-size: 12px; white-space: nowrap; box-shadow: var(--shadow-e3); }
 .nav-portrait > .icon { position: absolute; left: 50%; transform: translateX(-50%); }
 .nav-portrait > .icon:first-child { top: 15%; }
 .nav-portrait > .icon:last-child { bottom: 0; }

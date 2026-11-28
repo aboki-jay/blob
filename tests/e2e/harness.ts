@@ -8,6 +8,7 @@
  * chrome.storage) is replaced. It is never part of the shipped extension.
  */
 
+import { createAccountService, type AccountService } from '@/lib/account';
 import { handleRequest } from '@/lib/handler';
 import { BlobError, BlobStore, type StorageArea } from '@/lib/storage/store';
 
@@ -44,6 +45,21 @@ const harness = {
   requests: [] as unknown[],
   /** The feedback relay: whether one exists, whether it is failing, and what it was sent. */
   feedback: { enabled: true, fail: false, sent: [] as unknown[], beforeSend: undefined as (() => Promise<void>) | undefined },
+  /**
+   * Signing in. Off unless a test switches it on, as it is in a copy of Blob
+   * built without a sharing server. Google's window and the server are stand-ins
+   * here; the code between them (lib/account.ts) is the real one.
+   */
+  signIn: {
+    available: false,
+    /** How the next attempt goes: it works, the person closes Google's window, Google's page fails, or the server cannot be reached. */
+    outcome: 'ok' as 'ok' | 'cancel' | 'google-fails' | 'server-down',
+    name: 'Ada Lovelace',
+    /** Addresses the stand-in Google window was opened at. */
+    windows: [] as string[],
+    /** What the stand-in server was sent. */
+    serverCalls: [] as { url: string; method: string; body?: unknown; authorization?: string }[],
+  },
   /** Sends a command to the overlay, as the popup or background would. */
   command(message: unknown) {
     messageListeners.forEach((listener) => listener(message, { id: 'blob-harness' }, () => undefined));
@@ -70,6 +86,33 @@ const local: StorageArea & { get(keys?: string | string[] | null): Promise<Recor
 
 const store = new BlobStore(local);
 
+const REDIRECT = 'https://blob-harness.chromiumapp.org/';
+let accountService: AccountService | undefined;
+/** Made on first use, so a test can set `harness.signIn` before the page asks. */
+const account = (): AccountService =>
+  (accountService ??= createAccountService({
+    store,
+    apiUrl: harness.signIn.available ? 'https://sharing.blob.test' : '',
+    clientId: 'stand-in-client.apps.googleusercontent.com',
+    redirectUrl: () => REDIRECT,
+    nonce: () => 'stand-in-nonce-0123456789',
+    now: Date.now,
+    launch: async (url) => {
+      harness.signIn.windows.push(url);
+      if (harness.signIn.outcome === 'cancel') throw new Error('The user did not approve access.');
+      if (harness.signIn.outcome === 'google-fails') throw new Error('Authorization page could not be loaded.');
+      return `${REDIRECT}#id_token=stand-in.google.note&authuser=0`;
+    },
+    fetch: async (url, init) => {
+      harness.signIn.serverCalls.push({ url, method: init.method, body: init.body ? JSON.parse(init.body) : undefined, authorization: init.headers.authorization });
+      if (harness.signIn.outcome === 'server-down') throw new TypeError('Failed to fetch');
+      const body = url.endsWith('/sign-in/google')
+        ? { ok: true, token: 'stand-in-session-secret-0123456789', account: { name: harness.signIn.name }, expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000 }
+        : { ok: true };
+      return { status: 200, json: async () => body };
+    },
+  }));
+
 const event = (listeners: Set<Listener>) => ({
   addListener: (listener: Listener) => listeners.add(listener),
   removeListener: (listener: Listener) => listeners.delete(listener),
@@ -88,6 +131,7 @@ const fake = {
         { pageOrigin: location.origin, fromExtensionPage: location.pathname === '/popup.html' },
         {
           store,
+          account: account(),
           activateTab: async () => undefined,
           disableSite: async (pattern) => {
             harness.granted = harness.granted.filter((p) => p !== pattern);

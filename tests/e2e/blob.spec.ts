@@ -1171,7 +1171,8 @@ test('popup: "Always show" follows Chrome’s answer, and can be turned off agai
   await expect(page.getByRole('status')).toContainText('Access wasn’t granted');
   await expect(always).not.toBeChecked();
   await expectPopupFits(page);
-  expect(await popupRequests(page)).toEqual([]);
+  // Nothing was asked of the background beyond the popup's one question on opening: is anyone signed in?
+  expect(await popupRequests(page)).toEqual([{ type: 'account/status' }]);
 
   // Accepted: ticked, Blob is put on the page, and the button now opens it.
   await popupSetup(page, { acceptPrompt: true });
@@ -1384,4 +1385,299 @@ test('approved guest screens fit a narrow viewport', async ({ page, driver }) =>
   expect(box!.x + box!.width).toBeLessThanOrEqual(360);
   await nav.getByRole('button', { name: 'Resolved conversations' }).click();
   await expect(drawer(page).getByText('No resolved conversations')).toBeVisible();
+});
+
+/* ---------- Signing in (Milestone 2, step 2) ---------- */
+
+/**
+ * Switches signing in on for the stand-in, as in a copy of Blob built with a
+ * sharing server, and says how the next attempt will go. Google's window and
+ * the server are stand-ins; everything between them is Blob's real code.
+ */
+const signInSetup = (page: Page, settings: Record<string, unknown> = {}) =>
+  page.addInitScript((given) => Object.assign((globalThis as any).__blobHarness.signIn, { available: true }, given), settings);
+const signInState = (page: Page) =>
+  page.evaluate(() => (globalThis as any).__blobHarness.signIn as { windows: string[]; serverCalls: { url: string; method: string; body?: any; authorization?: string }[] });
+const setSignInOutcome = (page: Page, outcome: string) =>
+  page.evaluate((next) => {
+    (globalThis as any).__blobHarness.signIn.outcome = next;
+  }, outcome);
+const SESSION_SECRET = 'stand-in-session-secret-0123456789';
+
+test('signing in: from the popup’s welcome screen, staying signed in, and signing out', async ({ page, driver }) => {
+  test.skip(!HARNESS, 'Uses stand-ins for Google’s sign-in window and the sharing server.');
+  // A comment made as a guest, to check that signing in and out leave it alone.
+  await driver.open(page);
+  await continueAsGuest(page);
+  await comment(page, '#hero', 'Written before signing in');
+  await page.evaluate(() => chrome.storage.local.set({ 'blob:settings': { onboarded: false } }));
+
+  await popupSetup(page, { tab: wise });
+  await signInSetup(page);
+  await page.setViewportSize({ width: 450, height: 500 });
+  await page.goto('/popup.html');
+
+  // With a sharing server, the welcome screen offers Google in place of the switched-off button.
+  await expect(welcomeHeading(page)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toHaveCount(0);
+  const google = page.getByRole('button', { name: 'Continue with Google' });
+  await expect(google).toBeEnabled();
+  // The welcome keeps its measured layout: two 268 x 36 buttons, 12px apart.
+  const buttons = await page.evaluate(() => [...document.querySelectorAll('.welcome__actions button')].map((button) => { const r = button.getBoundingClientRect(); return [r.width, r.height]; }));
+  expect(buttons).toEqual([[268, 36], [268, 36]]);
+  await google.click();
+
+  // Signed in: the usual popup, with a name where "Guest" was and Sign out where Login was.
+  await expect(page.getByRole('heading', { name: '1 Blob on this website' })).toHaveCount(0); // the popup's tab is another website
+  await expect(page.getByRole('button', { name: 'Use Blob on this page' })).toBeVisible();
+  await expect(page.locator('.chip')).toContainText('Ada Lovelace');
+  await expect(page.locator('.chip__initials')).toHaveText('AL');
+  await expect(page.getByRole('button', { name: 'Sign out' })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Login' })).toHaveCount(0);
+  await expectPopupFits(page);
+  expect(await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight])).toEqual([450, 500]);
+
+  // Google was asked only who this is, and its note went to Blob's server and nowhere else.
+  const state = await signInState(page);
+  expect(state.windows).toHaveLength(1);
+  const asked = new URL(state.windows[0]!);
+  expect(asked.origin).toBe('https://accounts.google.com');
+  expect(asked.searchParams.get('scope')).toBe('openid profile');
+  expect(asked.searchParams.get('response_type')).toBe('id_token');
+  expect(state.serverCalls).toEqual([{ url: 'https://sharing.blob.test/api/v1/sign-in/google', method: 'POST', body: { idToken: 'stand-in.google.note', nonce: 'stand-in-nonce-0123456789' } }]);
+  // No comment left the device.
+  expect(JSON.stringify(state)).not.toContain('Written before signing in');
+
+  // What is saved: a name and an expiry where screens read; the secret apart; the comment untouched.
+  const saved = await driver.stored(page);
+  expect(saved['blob:account']).toMatchObject({ name: 'Ada Lovelace' });
+  expect(JSON.stringify(saved['blob:account'])).not.toContain(SESSION_SECRET);
+  expect(saved['blob:session']).toBe(SESSION_SECRET);
+  expect(saved['blob:settings']).toMatchObject({ onboarded: true });
+  expect(JSON.stringify(saved['blob:data'])).toContain('Written before signing in');
+
+  // Closing and reopening the popup: still signed in, no welcome.
+  await page.reload();
+  await expect(page.locator('.chip')).toContainText('Ada Lovelace');
+  await expect(welcomeHeading(page)).toHaveCount(0);
+
+  // A long name is cut short rather than pushing the layout about.
+  await page.evaluate(() => chrome.storage.local.set({ 'blob:account': { name: 'Wolfeschlegelsteinhausenbergerdorff Hubert Blaine the Elder', expiresAt: Date.now() + 86_400_000 } }));
+  await page.reload();
+  await expect(page.locator('.chip__initials')).toHaveText('WE');
+  await expectPopupFits(page);
+  expect(await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight])).toEqual([450, 500]);
+  expect(await page.evaluate(() => { const top = document.querySelector('.card__top')!.getBoundingClientRect(); const chip = document.querySelector('.chip')!.getBoundingClientRect(); return chip.right <= top.right + 0.5 && chip.left >= top.left; })).toBe(true);
+
+  // Signing out: back to Guest, the server told, the comment still here.
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.locator('.chip')).toContainText('Guest');
+  await expect(page.getByRole('status')).toContainText('Signed out. Your comments are still on this device.');
+  await expect(page.getByRole('button', { name: 'Login' })).toBeEnabled();
+  expect((await signInState(page)).serverCalls.at(-1)).toEqual({ url: 'https://sharing.blob.test/api/v1/sign-out', method: 'POST', authorization: `Bearer ${SESSION_SECRET}` });
+  const after = await driver.stored(page);
+  expect(JSON.stringify(after)).not.toContain(SESSION_SECRET);
+  expect(after['blob:account']).toBeNull();
+  expect(JSON.stringify(after['blob:data'])).toContain('Written before signing in');
+  // Signing out does not bring the welcome screen back.
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Use Blob on this page' })).toBeVisible();
+
+  // And "Login" in the footer signs in again.
+  await page.getByRole('button', { name: 'Login' }).click();
+  await expect(page.locator('.chip')).toContainText('Ada Lovelace');
+});
+
+test('signing in: closing Google’s window changes nothing; a failure says so and can be retried', async ({ page }) => {
+  test.skip(!HARNESS, 'Uses stand-ins for Google’s sign-in window and the sharing server.');
+  await popupSetup(page, { tab: wise });
+  await signInSetup(page, { outcome: 'cancel' });
+  await page.setViewportSize({ width: 450, height: 500 });
+  await page.goto('/popup.html');
+  const google = page.getByRole('button', { name: 'Continue with Google' });
+
+  // The person closes Google's window: still the welcome screen, no complaint, nothing sent or saved.
+  await google.click();
+  await expect(google).toBeEnabled();
+  await expect(welcomeHeading(page)).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  expect((await signInState(page)).serverCalls).toEqual([]);
+  expect(await page.evaluate(() => chrome.storage.local.get(['blob:account', 'blob:session']))).toEqual({});
+
+  // Blob's server cannot be reached: it says so, and they are still a guest in waiting.
+  await setSignInOutcome(page, 'server-down');
+  await google.click();
+  await expect(page.getByRole('alert')).toHaveText('Couldn’t sign in. Try again.');
+  await expect(welcomeHeading(page)).toBeVisible();
+  await expect(google).toBeEnabled();
+  expect(await page.evaluate(() => chrome.storage.local.get(['blob:account', 'blob:session']))).toEqual({});
+  // The message does not push the buttons out of the popup.
+  expect(await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight])).toEqual([450, 500]);
+
+  // Google's own page failing reads the same.
+  await setSignInOutcome(page, 'google-fails');
+  await google.click();
+  await expect(page.getByRole('alert')).toHaveText('Couldn’t sign in. Try again.');
+
+  // Trying again works, and the message goes.
+  await setSignInOutcome(page, 'ok');
+  await google.click();
+  await expect(page.locator('.chip')).toContainText('Ada Lovelace');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+
+  // Continuing as a guest is still there for anyone who would rather not.
+  await page.evaluate(() => chrome.storage.local.set({ 'blob:account': null, 'blob:session': null, 'blob:settings': { onboarded: false } }));
+  await page.reload();
+  await page.getByRole('button', { name: 'Continue as a Guest' }).click();
+  await expect(page.locator('.chip')).toContainText('Guest');
+  expect((await popupRequests(page)).map((request) => request.type)).not.toContain('account/sign-in');
+});
+
+test('signing in: from the drawer’s welcome, the profile menu shows who, and signs out', async ({ page, driver }) => {
+  test.skip(!HARNESS, 'Uses stand-ins for Google’s sign-in window and the sharing server.');
+  await signInSetup(page, { name: 'Grace Brewster Hopper' });
+  await driver.open(page);
+  await blob(page).click();
+  const panel = drawer(page);
+
+  // The drawer's welcome offers Google too.
+  await expect(panel.getByRole('button', { name: 'Sign in', exact: true })).toHaveCount(0);
+  await panel.getByRole('button', { name: 'Continue with Google' }).click();
+  // Signed in: the welcome is answered, and the drawer is the usual one.
+  await expect(panel.getByText('No Blobs on this website yet')).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Continue as a Guest' })).toHaveCount(0);
+
+  // The profile shows initials and the name, and says plainly where comments are.
+  const profile = panel.getByLabel('Profile: Grace Brewster Hopper');
+  await expect(profile).toHaveText('GH');
+  await profile.click();
+  await expect(panel.locator('.profile-id')).toContainText('Grace Brewster Hopper');
+  await expect(panel.locator('.profile-id')).toContainText('Signed in · comments stay on this device');
+  // The menu still fits inside the drawer.
+  const fits = await panel.evaluate((el) => {
+    const [outer, menu] = [el.getBoundingClientRect(), el.querySelector('.profile-menu')!.getBoundingClientRect()];
+    return menu.left >= outer.left && menu.right <= outer.right && menu.top >= outer.top && menu.bottom <= outer.bottom;
+  });
+  expect(fits).toBe(true);
+
+  // A comment made while signed in is still only on this device.
+  await profile.click(); // closes the menu; the drawer stays open
+  await expect(panel.locator('.profile-id')).toBeHidden();
+  await comment(page, '#hero', 'Written while signed in');
+  expect(JSON.stringify(await signInState(page))).not.toContain('Written while signed in');
+
+  // Reloading the page: still signed in.
+  await driver.reload(page);
+  await blob(page).click();
+  await drawer(page).getByLabel('Profile: Grace Brewster Hopper').click();
+
+  // Signing out from the menu: Guest again, comment kept, and signing in is offered there.
+  await drawer(page).getByRole('button', { name: 'Sign out' }).click();
+  await expect(drawer(page).getByLabel('Guest profile')).toHaveText('G');
+  await expect(drawer(page).locator('.profile-id')).toContainText('Stored on this device');
+  const stored = await driver.stored(page);
+  expect(JSON.stringify(stored)).not.toContain(SESSION_SECRET);
+  expect(JSON.stringify(stored['blob:data'])).toContain('Written while signed in');
+  await expect(drawer(page).locator('.activity__preview')).toHaveText('Written while signed in');
+
+  // A failed attempt from the menu says so there; a retry works.
+  await setSignInOutcome(page, 'server-down');
+  await drawer(page).getByRole('button', { name: 'Sign in with Google' }).click();
+  await expect(drawer(page).getByRole('alert')).toHaveText('Couldn’t sign in. Try again.');
+  await setSignInOutcome(page, 'ok');
+  await drawer(page).getByRole('button', { name: 'Sign in with Google' }).click();
+  await expect(drawer(page).getByLabel('Profile: Grace Brewster Hopper')).toHaveText('GH');
+  await expect(drawer(page).getByRole('alert')).toHaveCount(0);
+});
+
+test('signing in: a sign-in that has run its course quietly becomes Guest, and without a server it stays switched off', async ({ page, driver }) => {
+  test.skip(!HARNESS, 'Uses stand-ins for Google’s sign-in window and the sharing server.');
+  await popupSetup(page, { tab: wise });
+  await signInSetup(page);
+  await page.setViewportSize({ width: 450, height: 500 });
+  await page.goto('/popup.html');
+  await page.getByRole('button', { name: 'Continue with Google' }).click();
+  await expect(page.locator('.chip')).toContainText('Ada Lovelace');
+
+  // Thirty days later (here: the saved expiry moved into the past).
+  await page.evaluate(() => chrome.storage.local.set({ 'blob:account': { name: 'Ada Lovelace', expiresAt: Date.now() - 1000 } }));
+  await page.reload();
+  await expect(page.locator('.chip')).toContainText('Guest');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Login' })).toBeEnabled();
+  const stored = await driver.stored(page);
+  expect(stored['blob:account']).toBeNull();
+  expect(stored['blob:session']).toBeNull();
+
+  // A copy of Blob built without a sharing server: nothing to press, and nothing is asked of anyone.
+  await page.addInitScript(() => Object.assign((globalThis as any).__blobHarness.signIn, { available: false }));
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Login' })).toBeDisabled();
+  expect((await signInState(page)).windows).toEqual([]);
+});
+
+test('signing in: the bottom navigation’s Sign in works, and it then shows who is signed in', async ({ page, driver }) => {
+  test.skip(!HARNESS, 'Uses stand-ins for Google’s sign-in window and the sharing server.');
+  // This test is about what the navigation does, not how it looks: its look is a separate design pass.
+  await signInSetup(page, { outcome: 'server-down' });
+  await driver.open(page);
+  await continueAsGuest(page);
+  // Two conversations, one of them resolved, so there is a real number to show.
+  await comment(page, '#hero', 'To be resolved');
+  await comment(page, 'h1', 'Left open');
+  const [first] = await threads(driver, page);
+  await page.evaluate((id) => chrome.runtime.sendMessage({ type: 'thread/status', threadId: id, status: 'resolved' }), first.id);
+
+  await blob(page).click();
+  await page.getByRole('button', { name: 'Add a Blob' }).first().click();
+  const nav = page.getByRole('navigation', { name: 'Comment tools' });
+  const signIn = nav.getByRole('button', { name: 'Sign in' });
+
+  // A guest, in a copy of Blob that can sign in: the avatar's Sign in control is live.
+  await nav.getByRole('button', { name: 'Guest profile' }).click();
+  await expect(signIn).toBeEnabled();
+  // The guest design shows no counts.
+  await nav.getByRole('button', { name: 'Expand tools' }).click();
+  await expect(nav.locator('.nav-count')).toHaveCount(0);
+  await nav.getByRole('button', { name: 'Collapse tools' }).click();
+
+  // An attempt that fails says so, and they are still a guest, still choosing.
+  await nav.getByRole('button', { name: 'Guest profile' }).click();
+  await signIn.click();
+  await expect(nav.getByRole('alert')).toHaveText('Couldn’t sign in. Try again.');
+  await expect(signIn).toBeEnabled();
+  await expect(page.locator('blob-overlay .catcher')).toBeVisible();
+
+  // Trying again works: the avatar becomes their initials and Sign in goes.
+  await setSignInOutcome(page, 'ok');
+  await signIn.click();
+  const me = nav.getByLabel('Signed in as Ada Lovelace');
+  await expect(me).toHaveText(/AL/);
+  await expect(signIn).toHaveCount(0);
+  await expect(nav.getByRole('alert')).toHaveCount(0);
+  await expect(nav.getByRole('button', { name: 'Guest profile' })).toHaveCount(0);
+  // Signing in did not interrupt choosing where to comment.
+  await expect(page.locator('blob-overlay .catcher')).toBeVisible();
+
+  // Signed in and expanded: Resolved carries the real count. Inbox does not exist yet, so it has none.
+  await nav.getByRole('button', { name: 'Expand tools' }).click();
+  await expect(nav.getByRole('button', { name: 'Resolved conversations (1)' })).toContainText('1');
+  const inbox = nav.getByRole('button', { name: 'Inbox is not available yet' });
+  await expect(inbox).toBeDisabled();
+  await expect(inbox.locator('.nav-count')).toHaveCount(0);
+  // The bar stays on screen with everything written out.
+  const box = await nav.boundingBox();
+  expect(box!.x).toBeGreaterThanOrEqual(0);
+  expect(box!.x + box!.width).toBeLessThanOrEqual(1280);
+
+  // The count follows the data: resolve the other conversation and it reads 2.
+  const [, second] = await threads(driver, page);
+  await page.evaluate((id) => chrome.runtime.sendMessage({ type: 'thread/status', threadId: id, status: 'resolved' }), second.id);
+  await expect(nav.getByRole('button', { name: 'Resolved conversations (2)' })).toBeVisible();
+
+  // Resolved still opens the Resolved view.
+  await nav.getByRole('button', { name: 'Resolved conversations (2)' }).click();
+  await expect(drawer(page).getByText('To be resolved').first()).toBeVisible();
+  // And the drawer agrees about who is signed in.
+  await expect(drawer(page).getByLabel('Profile: Ada Lovelace')).toHaveText('AL');
 });

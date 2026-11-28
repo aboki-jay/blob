@@ -1,6 +1,6 @@
 # Milestone 2: Shared threads
 
-**In progress.** Step 1 of the order of work (the server, its rules and the load test) is built and tested; it is not deployed, and the extension does not use it yet. Steps 2 to 7 are not built. See [STATUS.md](STATUS.md) for what was verified and how.
+**In progress.** Step 1 of the order of work (the server, its rules and the load test) and step 2 (signing in and out in the extension, with Google) are built and tested. Only a test copy of the server is deployed, and a copy of Blob signs in only if it was built with that server's address. Steps 3 to 7 are not built. See [STATUS.md](STATUS.md) for what was verified and how.
 
 Use `grill-me` and its companion `grilling` for the remaining milestone decisions. For each flow, walk through the expected outcome and what happens when access changes, an operation fails or someone retries it. Discuss the trade-offs with the maintainer before recording a decision or implementing it.
 
@@ -31,11 +31,13 @@ Sharing cannot work with nothing stored: a comment someone else can read has to 
 | Kept | Why | Until |
 | --- | --- | --- |
 | The shared conversation: comments and replies, the page's address and title, the short description of the pinned element | It is the thing being shared | Until the owner stops sharing, deletes it or the link reaches its chosen expiry. |
-| For each account: a random Blob id, and the name shown beside that person's comments | To tell people apart and label their comments | The account is deleted |
+| For each account: a random Blob id, a display name and the person's avatar choice (initials by default) | To identify authors consistently in the extension and on the web | The account is deleted |
 | A scrambled fingerprint of the sign-in identity (Google's account number, or the email address) | To recognise the same person next time. The number or address itself is not stored. | The account is deleted |
 | A scrambled fingerprint of each sign-in session | To keep someone signed in | Sign-out, or it expires |
 
-Not kept: passwords (there are none), email addresses in readable form, profile pictures, unshared comments, browsing, internet addresses beyond what the limits need for a short time, analytics of any kind.
+Sign-in alone does not save or publish a Google photo. Choosing **Use my Google photo** permits Blob to keep that specific version for the account and display it beside the person's shared comments. How Blob stores, serves and retires the chosen version is still open.
+
+Not kept: passwords (there are none), email addresses in readable form, unshared comments, browsing, internet addresses beyond what the limits need for a short time, analytics of any kind.
 
 Two honest limits. A fingerprint of an email address stops Blob holding a readable list of addresses, but someone who already knows an address could test whether it has an account. And for the emailed code, the email service has to be given the address to deliver to; what it logs is under its policy, not Blob's.
 
@@ -44,9 +46,33 @@ Two honest limits. A fingerprint of an email address stops Blob holding a readab
 - "Sign in with Google" in the drawer and the popup. Guest use stays exactly as it is, with no nagging.
 - An account is Blob's own record with sign-in methods attached, so the emailed code can be added later without reworking accounts.
 - The display name comes from Google at first sign-in and can be changed. No password ever reaches Blob.
+- Someone who first signs in by email code can read immediately. Before their first share or reply, ask **What name should appear beside your comments?** Save their chosen display name and return them to the pending action for confirmation. Never derive a public name from their email address.
+- Both Google and email accounts start with display-name initials. Email-only accounts use initials throughout Milestone 2, including at their first contribution. The six Blob characters are deferred beyond this milestone. Their artwork stays in Figma for future review.
+- When a Google account has a photo, offer **Use my Google photo** and explain who will see it before the person selects it. Signing in leaves the current avatar choice in place. A new account starts with initials even when Google supplies a photo. Email-only accounts have no Google photo option.
+- The saved choice follows the account across devices. Blob keeps the specific photo the person chose. A change at Google or a later sign-in leaves it in place until the person chooses a replacement or switches to initials. Earlier shared comments show the account's current choice when next displayed.
+- If the chosen photo cannot load, show initials from the current display name for that view. Keep the saved photo and preference. Show the same photo again when it can load. Reading and posting remain available throughout.
+- Resolve authors by their stable account ID. After a display name changes, earlier shared comments show the current name when reopened or refreshed. If the author uses initials, regenerate them from the current name.
+- An avatar save failure is recoverable independently of the display name and reply. If the name is already saved, show **Couldn’t save your avatar. Try again.** Keep the last saved avatar or initials, preserve the draft and leave **Post reply** available. Retrying the avatar never submits the reply.
 - Signing out keeps everything saved on the device.
 - Delete account removes the account, its shared comments and its replies from the server. Comments on the device are untouched.
 - Until the emailed code exists, the sign-in screen says that an existing email address can be used to create a Google account.
+
+### Google sign-in decisions (28 November 2026)
+
+Settled with the maintainer before step 2 was built.
+
+- **How Blob learns who someone is.** Blob opens Google's own sign-in window. Google hands back a short signed note saying which account signed in and what name it goes by. Blob passes the note to its server, which checks Google's signature, that the note was made for Blob's client, that it has not expired, and that it answers the sign-in this browser just started. Then the server starts a Blob session. Blob asks Google only for "who is this" (`openid profile`): no email address, and no permission to read anything in the Google account. No client secret is used.
+- **A fixed extension ID.** Google returns to an address made from the extension's ID, so the ID must be the same wherever Blob is loaded. A public key in the manifest fixes it at `afckmoackeidmenkdkpegmhfjcbnkdac`. The key's private half was never saved and is not needed. The Chrome Web Store assigns its own ID and does not accept this field: a build for the store leaves it out, and the store's address is added to the Google client as a second redirect address.
+- **Which server, while building.** The test copy on Cloudflare. Its address is read at build time from `.env.local`, which Git ignores, because the address contains the Cloudflare account's name. A build without it shows signing in switched off and makes no sign-in request. The real service is still deployed in step 4.
+- **What step 2 includes.** "Continue with Google" on the welcome screen of the popup and of the drawer; a signed-in state showing the name and its initials; Sign out, which keeps everything on the device. Changing the name, the Google photo, and deleting the account come with the Profile work in step 6.
+
+| What happens | What the person sees |
+| --- | --- |
+| They close Google's window | Back where they were, nothing changed, no message. |
+| Google's page fails, or Blob's server cannot be reached or refuses | "Couldn’t sign in. Try again." They stay a guest. In the popup, which closes while Google's window is open, this is shown the next time it is opened. |
+| The 30-day sign-in ends | Quietly signed out. Comments stay. |
+| Their Google account is not on the test list while the consent screen is in Testing | Google's own "access blocked" page. Blob cannot change it. |
+| Signing out with no connection | Signed out on this device at once. The server's copy of the session ends by itself within 30 days; the device no longer holds its secret. |
 
 ### Sign-in code decisions (28 November 2026)
 
@@ -72,6 +98,12 @@ The [sign-in email template](email/README.md#sign-in-code) includes the subject,
 | Sending to a changed address succeeds | Switch this sign-in to the corrected address and invalidate its previous code. A code for one address can never verify a different address. |
 | **Resend code** succeeds | Clear any entered digits and show **New code sent. Use the most recent code.** If the person enters the old code, keep the field available while attempts remain and show **That code didn’t work. Check that you’re using the most recent one.** An incorrect entry never sends another email automatically. |
 | **Resend code** fails | Explain the send failure on the verification screen. The previously issued code retains its original deadline and remaining attempts. |
+| Enter or paste all six digits | Verify automatically once. Partial input waits for the remaining digits. |
+| Fifth incorrect attempt | Retire the code and show **Too many attempts. Request a new code to continue.** Keep the masked address and **Change email** available. Show the remaining resend cooldown, then enable **Send a new code**. |
+| Connection drops during verification | Keep the digits in the open popup and offer **Retry**. Retry the same submission: an accepted attempt completes sign-in, and a rejected attempt returns the same result and counts only once. |
+| Shared link expires during sign-in | Complete sign-in and keep the session. Recheck access before displaying any thread content. Show **This conversation is no longer shared.** Keep the title, comments and reply box private. |
+| Switch methods while waiting for a code | **Use another sign-in method** returns to the chooser. The email code keeps its original deadline while the person tries Google. Cancelling Google returns them to the pending code screen with the masked address and original deadline. If the deadline passed, show the expired state. |
+| Confirm which account will contribute | Show **Sharing as [display name]** in the Share dialog and **Replying as [display name]** beside the reply box, with **Switch account** in both places. After a switch, recheck access and show the active identity before the person explicitly shares or posts. |
 
 ## 2. Sharing a comment
 
@@ -157,6 +189,7 @@ What the Cloudflare runs showed, beyond the pass:
 - **Signing in and deleting an account are the slow actions**: about 1.5 seconds each when all 150 do it in the same instant, which is how the test sets up and tidies. They are not part of the pass mark, and 150 people do not sign in in the same instant, but this is the first place a real rush would be felt.
 - **The first deploy found a fault the other tests could not.** Deleting an account failed on Cloudflare, because Cloudflare's database refuses a text pattern longer than 50 characters and plain SQLite does not. The statement was rewritten without a pattern, the stand-in database now refuses patterns outright, and `npm run test:smoke` walks through every kind of request against a deployed copy so the next difference of this kind is found in a minute.
 - The measurements are from one afternoon, one place (the maintainer's connection, to a database in western Europe) and an empty database. They are not a promise about other places or a full database.
+- **The pass mark is measured from the tester's connection, and the connection is most of it.** The agreed test was run twice more that evening, after Google sign-in was added to the server. Both passed with nothing failed, lost or doubled, but slower: 95 in 100 reads within 966 and 870 ms, replies within 929 and 834 ms, against a one-second mark. Straight afterwards, 300 requests that touch no database and none of Blob's rules (`/health`) took half within 242 ms and 95 in 100 within 632 ms, about what a full read had taken that afternoon. So the evening's extra time was the connection to Cloudflare, not the server or the change. The first of those two runs also shared the machine with the browser tests. What this means: on a poor connection the one-second mark has little room, and a failure of the timing part alone should be checked against `/health` before the server is blamed.
 
 What one action costs, measured in the unit tests:
 
@@ -189,8 +222,8 @@ Private rooms, invitations and named recipients; live updates and presence; emai
 
 All are free and done once; step-by-step instructions will be written when they are needed.
 
-1. A Google Cloud project with a "Sign in with Google" client.
-2. A D1 database on the existing Cloudflare account.
+1. A Google Cloud project with a "Sign in with Google" client. **Done 28 November 2026.** The project belongs to a Google account made for Blob, not the maintainer's personal one. The client is of the "Web application" type and its Client ID is `89981324590-rij6cnetp3e76gg8lt4ggft2345mjkhv.apps.googleusercontent.com`. A Client ID is public by design; the client secret is not used and is never written here. The consent screen is in Testing, so only the listed test users can sign in. Under **Authorised redirect URIs** the client needs exactly `https://afckmoackeidmenkdkpegmhfjcbnkdac.chromiumapp.org/` (the trailing slash matters); until the maintainer adds it, Google refuses the sign-in with "redirect_uri_mismatch".
+2. A D1 database on the existing Cloudflare account. The test copy's database exists; the real service's does not yet.
 3. For step 7 only: a Resend account with a sending address on the project's domain.
 
 ## Order of work
@@ -198,7 +231,7 @@ All are free and done once; step-by-step instructions will be written when they 
 Small steps, each reviewable on its own:
 
 1. Server and database with the access rules and their tests, and the 150-person load test (see "Capacity"). No interface yet. **Built 28 November 2026**, in `worker/api/`. Not deployed.
-2. Sign in and sign out in the extension.
+2. Sign in and sign out in the extension. **Built 28 November 2026.** See "Google sign-in decisions". Not yet tried with a real Google account.
 3. Share a comment, choose its expiry, copy the link and stop sharing.
 4. The web page for recipients: sign in, read, reply.
 5. "Open on the page" for recipients with the extension.
@@ -207,9 +240,17 @@ Small steps, each reviewable on its own:
 
 ## Still to confirm
 
-Nothing is open as of 28 November 2026. Every question raised so far has a decision recorded above.
+Decide where Blob keeps the chosen photo, who can retrieve it, and when to discard the old copy after replacement, a switch to initials or account deletion. The [revised picker](https://www.figma.com/design/Fcy1Fpb2zNZALUhRbNjkUC/Blob?node-id=391-3370), [changed Google photo](https://www.figma.com/design/Fcy1Fpb2zNZALUhRbNjkUC/Blob?node-id=393-3439) and [temporary initials fallback](https://www.figma.com/design/Fcy1Fpb2zNZALUhRbNjkUC/Blob?node-id=393-3371) show the agreed user-facing behavior.
 
 ## Verification
+
+Sign in with Google and choose photo A. Change it to B at Google, sign in again, and reopen an older comment on another device. Expect A until the author explicitly chooses B. Block loading B and verify that current initials appear, reading and replying still work, and the stored choice survives. Restore loading and expect B to reappear. Switch back to initials and reopen the comment. Check that a new Google account starts with initials and an email-only account can contribute with initials and no picker.
+
+Check that renaming preserves authorship and updates the name and initials on an older shared comment. Fail an avatar save after the name has been saved, then confirm that the previous avatar and draft survive, retry only saves the avatar, and the author can explicitly post once. Check that neither sign-in path offers character presets.
+
+Start email verification, switch to Google and cancel before and after the original deadline. With two test accounts, check whose name appears before sharing or replying and that switching alone never posts. A first-time email user can read with no display name; their first contribution asks for one and a later contribution reuses it.
+
+Exercise the fifth wrong attempt both during and after the resend cooldown. Interrupt the verification response after the server accepts or rejects an attempt and retry it. Check that the result survives the retry and a wrong attempt counts once. Expire a shared link while signing in and verify that the session succeeds while the thread stays inaccessible.
 
 For email sign-in, close and reopen the popup before and after expiry. Exercise Back, failed and successful sends for both address changes and resends, and verification with a replaced code. Check the address binding, deadline and number of emails sent. Verify each post-sign-in destination, including that returning to Share leaves the thread local until the owner confirms.
 

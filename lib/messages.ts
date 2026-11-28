@@ -25,6 +25,12 @@ export type Request =
   | { type: 'feedback/status' }
   /** Send the feedback form to the Blob project. The only request that leaves the device. */
   | { type: 'feedback/send'; rating: Rating; text: string }
+  /** Is signing in possible in this copy of Blob, and is anyone signed in? */
+  | { type: 'account/status' }
+  /** Opens Google's sign-in window. Uploads nothing: comments stay on the device. */
+  | { type: 'account/sign-in' }
+  /** Ends the sign-in. Everything saved on the device is kept. */
+  | { type: 'account/sign-out' }
   /** Popup only: show Blob on a tab the person just clicked the toolbar button on. */
   | { type: 'tab/activate'; tabId: number }
   /** Popup only: stop showing Blob on a website. Saved comments are kept. */
@@ -93,6 +99,9 @@ export function parseRequest(raw: unknown): Request | null {
       return { type: raw.type, settings };
     }
     case 'feedback/status':
+    case 'account/status':
+    case 'account/sign-in':
+    case 'account/sign-out':
       return { type: raw.type };
     case 'feedback/send': {
       const rating = raw.rating === undefined ? '' : raw.rating;

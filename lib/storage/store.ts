@@ -13,6 +13,7 @@ import {
   defaultSettings,
   isTheme,
   emptyData,
+  type AccountInfo,
   type AnchorDescriptor,
   type BlobData,
   type BlobSettings,
@@ -35,7 +36,20 @@ export const KEYS = {
   settings: 'blob:settings',
   drafts: 'blob:drafts',
   sites: 'blob:sites',
+  /** Who is signed in: name and expiry only. (Added for Milestone 2; absent for guests.) */
+  account: 'blob:account',
 } as const;
+
+/**
+ * The signed-in session's secret. Kept out of KEYS on purpose: the overlay
+ * reads every key in KEYS into the page's copy of Blob, and the secret must
+ * never be there. Only the background reads this.
+ */
+export const SESSION_KEY = 'blob:session';
+
+export interface Session extends AccountInfo {
+  token: string;
+}
 
 export type ErrorCode =
   | 'invalid'
@@ -46,7 +60,10 @@ export type ErrorCode =
   | 'unsupported-page'
   /** Feedback: sending is not set up, or the attempt failed. */
   | 'unavailable'
-  | 'send-failed';
+  | 'send-failed'
+  /** Signing in: the person closed Google's window, or it did not work. */
+  | 'cancelled'
+  | 'sign-in-failed';
 
 export class BlobError extends Error {
   constructor(
@@ -126,6 +143,11 @@ export function parseDrafts(raw: unknown): Drafts {
 
 export function parseSites(raw: unknown): EnabledSites {
   return Array.isArray(raw) ? raw.filter((item): item is string => typeof item === 'string') : [];
+}
+
+export function parseAccount(raw: unknown): AccountInfo | null {
+  if (!isRecord(raw) || typeof raw.name !== 'string' || !raw.name || typeof raw.expiresAt !== 'number') return null;
+  return { name: raw.name.slice(0, 60), expiresAt: raw.expiresAt };
 }
 
 const clamp01 = (n: number) => (Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 0.5);
@@ -317,6 +339,27 @@ export class BlobStore {
       await this.write({ [KEYS.settings]: settings });
       return settings;
     });
+  }
+
+  /**
+   * Saves who is signed in, or with null forgets them. The name and the secret
+   * are written together, so there is never one without the other. Guest
+   * comments are not touched either way.
+   */
+  setSession(session: Session | null): Promise<void> {
+    return this.enqueue(() =>
+      this.write({
+        [KEYS.account]: session ? { name: session.name, expiresAt: session.expiresAt } : null,
+        [SESSION_KEY]: session ? session.token : null,
+      }),
+    );
+  }
+
+  /** Background only. Null when nobody is signed in or the stored sign-in is incomplete. */
+  async readSession(): Promise<Session | null> {
+    const account = parseAccount(await this.read(KEYS.account));
+    const token = await this.read(SESSION_KEY);
+    return account && typeof token === 'string' && token ? { ...account, token } : null;
   }
 
   setSites(sites: EnabledSites): Promise<void> {
