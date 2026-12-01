@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { apiUrlFrom, createAccountService, type AccountDeps } from '@/lib/account';
+import { apiUrlForBuild, apiUrlFrom, createAccountService, type AccountDeps } from '@/lib/account';
 import { handleRequest, type HandlerDeps } from '@/lib/handler';
 import { parseRequest } from '@/lib/messages';
 import { getPageInfo } from '@/lib/page';
@@ -238,6 +238,13 @@ describe('the server address a build may use', () => {
 
   it('refuses anything else, which leaves signing in switched off', () => {
     for (const bad of ['http://blob.example.com', 'ftp://blob.example.com', 'blob.example.com', '', undefined, 42]) expect(apiUrlFrom(bad)).toBe('');
+  });
+
+  it('is never given to the build made for automated browser tests', () => {
+    const address = 'https://blob-api-test.example.workers.dev';
+    expect(apiUrlForBuild(address, false)).toBe(address);
+    expect(apiUrlForBuild(address, true)).toBe('');
+    expect(apiUrlForBuild(undefined, false)).toBe('');
   });
 });
 

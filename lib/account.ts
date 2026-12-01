@@ -39,7 +39,22 @@ export function apiUrlFrom(value: unknown): string {
   }
 }
 
-export const API_URL = apiUrlFrom((import.meta.env as Record<string, unknown> | undefined)?.WXT_API_URL);
+/**
+ * The address for one build. The build made for automated browser tests
+ * (`--mode e2e`) never gets one, whatever `.env.local` says: tests must not
+ * reach a real server, and they expect signing in to be switched off.
+ */
+export function apiUrlForBuild(value: unknown, testBuild: boolean): string {
+  return testBuild ? '' : apiUrlFrom(value);
+}
+
+/** Set to true by wxt.config.ts for the `--mode e2e` build only. Absent everywhere else. */
+declare const __BLOB_TEST_BUILD__: boolean | undefined;
+
+export const API_URL = apiUrlForBuild(
+  (import.meta.env as Record<string, unknown>).WXT_API_URL,
+  typeof __BLOB_TEST_BUILD__ !== 'undefined' && __BLOB_TEST_BUILD__ === true,
+);
 
 export interface AccountStatus {
   /** False where this copy of Blob has no sharing server to sign in to. */

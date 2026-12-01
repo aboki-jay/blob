@@ -19,6 +19,9 @@ const EXTENSION_KEY =
 
 export default defineConfig({
   modules: ['@wxt-dev/module-react'],
+  // The build made for automated browser tests is marked as such, so it never
+  // signs in to a real server even when .env.local names one (see lib/account.ts).
+  vite: ({ mode }) => ({ define: { __BLOB_TEST_BUILD__: JSON.stringify(mode === 'e2e') } }),
   manifest: ({ mode }) => ({
     name: 'Blob',
     description: 'Leave persistent comments on parts of any website. Comments stay on this device.',
