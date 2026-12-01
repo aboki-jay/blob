@@ -174,7 +174,7 @@ export function Drawer({
           <Icon svg={icons.mascot} />
           <span className="clip">{tag ? 'Comment' : 'Blob: Collaborative comment for webpage'}</span>
         </div>
-        <button type="button" className="drawer__close" aria-label="Close Blob" onClick={onClose}>
+        <button type="button" className="drawer__close" aria-label="Close Blob" data-tip-side="left" onClick={onClose}>
           <Icon svg={icons.x} />
         </button>
       </div>
@@ -185,7 +185,8 @@ export function Drawer({
             type="button"
             className="rail__history"
             aria-label="History"
-            title="History"
+            data-tip-side="left"
+            data-tip-text="Your history"
             aria-current={section === 'history' ? 'page' : undefined}
             disabled={section === null}
             onClick={() => navigate('history')}
@@ -198,7 +199,7 @@ export function Drawer({
               type="button"
               className="rail__item"
               aria-label="Comments on this website"
-              title="Comments on this website"
+              data-tip-side="left"
               aria-current={section === 'activity' ? 'page' : undefined}
               disabled={section === null}
               onClick={() => navigate('activity')}
@@ -211,7 +212,7 @@ export function Drawer({
               type="button"
               className="rail__item"
               aria-label="Private rooms are not available yet"
-              title="Private rooms are not available yet"
+              data-tip-side="left"
               aria-disabled="true"
             >
               <span>
@@ -220,7 +221,7 @@ export function Drawer({
             </button>
           </div>
           <details className="profile" ref={profile}>
-            <summary aria-label={who ? `Profile: ${who.name}` : 'Guest profile'}><Avatar letters={letters} /></summary>
+            <summary aria-label={who ? `Profile: ${who.name}` : 'Guest profile'} data-tip-side="left" data-tip-text="Your profile"><Avatar letters={letters} /></summary>
             <div className="profile-menu">
               {/* Signing in does not move anything: comments are on this device either way. */}
               <div className="profile-id"><Avatar small letters={letters} /><div className="profile-who"><strong className="clip">{who ? who.name : 'Guest'}</strong><p>{who ? 'Signed in · comments stay on this device' : 'Stored on this device'}</p></div></div>

@@ -257,7 +257,7 @@ export function History({
   return (
     <div className="pane">
       <div className="history-head">
-        <button className="view-close" aria-label="Close history" onClick={onBack}><Icon svg={icons.x} /></button>
+        <button className="view-close" aria-label="Close history" data-tip-side="right" onClick={onBack}><Icon svg={icons.x} /></button>
         <h1 className="heading">History</h1>
         <button className="filter-button" aria-expanded={filterOpen} onClick={() => setFilterOpen(!filterOpen)}>
           <Icon svg={icons.filter} />{tab === 'resolved' ? 'Resolved' : 'Filter'}
@@ -487,7 +487,7 @@ export function ThreadView({
             </div>
             <p className="wrap">{message.body}</p>
             {thread.status === 'open' && <div className="message-tools">
-              <button type="button" disabled aria-label="Reactions unavailable" title="Reactions are unavailable"><Icon svg={laugh} /></button>
+              <button type="button" disabled aria-label="Reactions unavailable" data-tip-side="right"><Icon svg={laugh} /></button>
               <button type="button" onClick={() => replyBox.current?.focus()}>Reply</button>
             </div>}
             {index === 0 && count > 1 && <button type="button" className="thread-replies" aria-expanded={showReplies}
@@ -578,7 +578,7 @@ export function ThreadView({
                 }
               }}
             />
-            <button className="send-arrow" aria-label={phase === 'failed' ? 'Try again' : 'Send reply'}
+            <button className="send-arrow" data-tip-side="left" aria-label={phase === 'failed' ? 'Try again' : 'Send reply'}
               disabled={phase === 'saving'} onClick={() => void sendReply()}><Icon svg={icons.sendArrow} /></button>
           </div>
             <p className={phase === 'failed' || emptyReply ? 'danger t12' : 'sr-only'} role="status" aria-live="polite">

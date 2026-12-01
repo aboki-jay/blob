@@ -1308,16 +1308,50 @@ test('feedback: a failed send keeps what was written, and without a relay an ema
   await expect(drawer(page).getByRole('link', { name: 'blob@davidokunlola.com' })).toHaveAttribute('href', mailto);
 });
 
+test('drawer icons explain their actions on hover and keyboard focus', async ({ page, driver }) => {
+  await driver.open(page);
+  await blob(page).click();
+  const panel = drawer(page);
+  await panel.getByRole('button', { name: 'Continue as a Guest' }).click();
+  const history = panel.getByRole('button', { name: 'History', exact: true });
+  const profile = panel.getByLabel('Guest profile');
+  await history.click();
+  await history.hover();
+  await expect(history).toHaveCSS('visibility', 'visible', { pseudo: 'after' });
+  await expect(history).toHaveCSS('content', /Your history/, { pseudo: 'after' });
+  await expect(history).toHaveCSS('font-size', '13px', { pseudo: 'after' });
+  await page.mouse.move(0, 0);
+  await expect(history).toHaveCSS('visibility', 'hidden', { pseudo: 'after' });
+  await history.focus();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Shift+Tab');
+  await expect(history).toBeFocused();
+  await expect(history).toHaveCSS('visibility', 'visible', { pseudo: 'after' });
+  await profile.hover();
+  await expect(profile).toHaveCSS('visibility', 'visible', { pseudo: 'after' });
+  await profile.click();
+  await expect(panel.getByText('Settings', { exact: true })).toBeVisible();
+  await expect(profile).toHaveCSS('visibility', 'hidden', { pseudo: 'after' });
+});
+
 test('clicking outside the avatar menu dismisses it and preserves the clicked action', async ({ page, driver }) => {
   await driver.open(page);
   await blob(page).click();
   const panel = drawer(page);
   const avatar = panel.getByLabel('Guest profile');
   const dark = panel.getByRole('button', { name: 'Dark', exact: true });
+  const menu = panel.locator('.profile-menu');
+  const lightRings = 'rgb(255, 255, 255) 0px 0px 0px 2px, rgb(233, 234, 236) 0px 0px 0px 4px';
   await avatar.click();
+  await expect(menu).toHaveCSS('box-shadow', lightRings);
+  await page.keyboard.press('Tab');
+  await expect(menu.getByText('Settings', { exact: true })).toBeFocused();
+  await expect(menu).toHaveCSS('box-shadow', lightRings);
   await dark.click();
   await expect(dark).toBeVisible();
   await expect(panel).toHaveAttribute('data-theme', 'Dark');
+  await expect(menu).toHaveCSS('box-shadow', 'rgb(9, 10, 11) 0px 0px 0px 2px, rgb(28, 29, 33) 0px 0px 0px 4px');
+  await expect(menu).toHaveCSS('border-top-color', 'rgb(28, 29, 33)');
   await panel.locator('.drawer__title').click();
   await expect(dark).toBeHidden();
   await avatar.click();

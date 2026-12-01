@@ -1,12 +1,22 @@
 # Status
 
-Last updated: 28 November 2026
+Last updated: 1 December 2026
 
 Milestone 1 implements local guest comments. On 28 November 2026 the maintainer reported that Milestone 1 had been checked in Chrome and accepted it. Which steps of the manual walkthrough were covered was not written down, so the "Not verified" list below is left as it was. Its pull request was merged into `main` on 28 November 2026.
 
 Milestone 2 (shared threads) is in progress on the branch `milestone-2-shared-threads`. Step 1 is built: the sharing server in `worker/api/`, its access rules, and the 150-person load test, which passed against a test copy on Cloudflare on 28 November 2026. Step 2 is built too: signing in and out with Google, in the popup and the drawer. It has passed its automated tests with stand-ins for Google and has **not yet been tried with a real Google account**; that needs one address added to the Google client (see "Milestone 2, step 2" below). The real service is not deployed. A copy of Blob built without a sharing server's address, which is every copy except the maintainer's own, behaves exactly as before with signing in shown switched off.
 
 ## Approved design review
+
+**1 December — icon tooltips.** Hovering over History or reaching it with the keyboard shows **Your history** to the left of the icon. The drawer rail, avatar and icon-only close and reply controls use the same themed label. Opening the avatar menu hides its tooltip. The comment card also labels its close, send and add-reaction icons. The decorative mascot has no action. [Figma History tooltip](https://www.figma.com/design/Fcy1Fpb2zNZALUhRbNjkUC/Blob?node-id=136-2618)
+
+- **Handoff for Claude.** Include `overlay/components.tsx`, `overlay/views.tsx`, `overlay/feedback.tsx` and `overlay/tag.tsx` alongside the stylesheet, browser tests and status file listed below. The tooltip and menu-ring changes share those files.
+- **Verification.** `npm run check` passed with 165 unit tests. Three focused real-extension Chromium tests passed for drawer tooltips, avatar dismissal and keyboard access to comment actions. The 360 px guest test initially ran with sign-in enabled and passed when rerun with the sharing server disabled as the test expects. A separate Chromium capture with stand-in extension APIs confirmed the History label and pointer fit at 360 px.
+
+**1 December — drawer avatar menu, ready for Claude to commit and push.** Opening the avatar menu gives the whole card a crisp 2 px inner ring and a 4 px outer ring. The rings use the active theme and stay visible when keyboard focus moves into Settings. [Light Figma frame](https://www.figma.com/design/Fcy1Fpb2zNZALUhRbNjkUC/Blob?node-id=32-3418) · [Dark Figma frame](https://www.figma.com/design/Fcy1Fpb2zNZALUhRbNjkUC/Blob?node-id=39-6958)
+
+- **Files to commit together** on `milestone-2-shared-threads` are `overlay/style.css`, `tests/e2e/blob.spec.ts` and `docs/STATUS.md`. The menu change is in the working tree on top of Google sign-in commit `6b6d631`.
+- **Verified locally.** `npm run check` passed with 165 unit tests. Both focused tests passed with the real extension in Chromium using `npm run test:e2e -- --grep "clicking outside the avatar menu|drawer remembers appearance" --timeout 180000`. They cover the light and dark rings, keyboard focus inside the open menu, outside-click dismissal and appearance after reopening or reloading.
 
 The [email templates](email/README.md) cover the planned sign-in code, the maintainer's existing plain-text feedback notification and a proposed receipt for the person who submitted feedback. The current form confirms delivery inside Blob and collects no email address.
 
@@ -115,7 +125,7 @@ What exists:
 - A fixed extension ID, `afckmoackeidmenkdkpegmhfjcbnkdac`, and one new permission, `identity`. Chrome shows no install warning for it.
 - On the server: `POST /api/v1/sign-in/google`, which checks Google's signed note before starting a session.
 - The test copy on Cloudflare has this, and its own random `FINGERPRINT_KEY`.
-- The maintainer's local build points at the test copy through `.env.local`, which Git ignores. CI and anyone else's build have no server address, so signing in is switched off there.
+- The maintainer's local build points at the test copy through `.env.local`, which Git ignores. CI and anyone else's build have no server address, so signing in is switched off there. The build made for the real-extension browser tests (`--mode e2e`, written to `.output/chrome-mv3-e2e`) is marked so that it ignores the address even on the maintainer's machine: tests expect signing in switched off and must never reach a real server. Before 1 December 2026 it did pick the address up, which is why one guest test ran with sign-in enabled.
 
 How it was verified:
 
@@ -131,7 +141,7 @@ How it was verified:
 Not verified:
 
 - **A real sign-in: reported working, 28 November 2026.** The maintainer loaded the build in Chrome, signed in with Google and said it worked. Which of the six hand steps were covered (reopening the popup, the drawer's profile menu, signing out) was not written down. The test copy's database agrees as far as it can: one Google identity, one account, one live session, and no shared conversations or comments, so nothing but the sign-in reached the server. A live session remaining means either sign-out was not tried, or they signed in again afterwards; the count cannot tell which. Before that: the maintainer added `https://afckmoackeidmenkdkpegmhfjcbnkdac.chromiumapp.org/` to the Google client's **Authorised redirect URIs** on 28 November 2026, and Google accepts it: asked for Blob's sign-in page with that address, Google showed its sign-in page; asked with a made-up address, it showed its error page (checked from the command line, without signing in). No agent has watched a real sign-in; this rests on the maintainer's report and the database count.
-- The extension in real Chrome with the new permission and fixed ID: not loaded by hand, and the real-extension browser tests have not run on CI since this change.
+- The real-extension browser tests have not run on CI since sign-in was added (the commits are not pushed). They were run on the development machine on 1 December 2026, with the tooltip and avatar-menu changes also in place: **25 passed, 11 skipped, 1 failed** in a 13-minute run in which single tests took up to 45 seconds. The failure was "nothing typed into the page is stored", at a 5-second wait, not at its privacy checks; run alone straight afterwards it passed in 18 seconds. So no clean full real-extension pass has been seen locally, and CI is still the run to trust. The stand-in run the same evening: 36 passed, 1 skipped (two tests whose browser crashed at start-up in the full run passed when re-run).
 - Whether Chrome keeps the background alive for someone who leaves Google's window open for many minutes.
 - The signed-in looks were built from Blob's existing pieces, not from a Figma frame. The Approved for Implementation page was not consulted for signed-in states in this step, so a design review is still owed.
 
