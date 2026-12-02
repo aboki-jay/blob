@@ -5,16 +5,18 @@
 **Subject** — Your Blob sign-in code  
 **Inbox preview** — Enter this code in Blob within 10 minutes.
 
-[HTML body](sign-in-code.html) for the person signing in. For the planned Resend template, supply `CODE` as a six-digit string so a leading zero survives. The code appears once as selectable text. [Resend template variables](https://resend.com/blog/introducing-templates)
+The Worker fills the [HTML body](sign-in-code.html) with a six-digit string so leading zeros survive. Mail apps that support the dark-mode media query show the dark palette and [dark banner](assets/banner-dark.png). The inline styles provide the light design when the app strips the stylesheet. The instructions, code and expiry remain readable with pictures blocked.
 
 Plain-text body:
 
 ```text
-Enter this code in Blob within 10 minutes.
+Verify your Blob sign-in
+
+We received a request to sign in to Blob with the following code. Enter it in Blob where you started signing in.
 
 {{{CODE}}}
 
-Have feedback about Blob? Write to blob@davidokunlola.com.
+If you didn’t try to sign in to Blob, you can ignore this email. The code stays active for 10 minutes.
 ```
 
 ## Feedback notification for the maintainer

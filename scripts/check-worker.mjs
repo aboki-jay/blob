@@ -59,9 +59,28 @@ for (const [where, vars] of [['the real service', config.vars], ['the test copy'
   if (vars && !/^[^<>]+ <[^<>@\s]+@[^<>@\s]+>$/.test(vars.OTP_FROM ?? '')) problems.push(`OTP_FROM for ${where} should read like "Blob <no-reply@example.com>".`);
 }
 
+// The Worker that serves the sign-in email's two pictures. It must stay what
+// it is: no logs of who fetched a picture, no address carrying the Cloudflare
+// account's name, and no address other than Blob's own.
+const assetsPath = fileURLToPath(new URL('../worker/email-assets/wrangler.jsonc', import.meta.url));
+const assets = JSON.parse(
+  readFileSync(assetsPath, 'utf8')
+    .split('\n')
+    .filter((line) => !line.trim().startsWith('//'))
+    .join('\n'),
+);
+if (assets.observability?.enabled !== false) problems.push('worker/email-assets: logging must be off ("observability": { "enabled": false }), so that who fetched a picture is not recorded.');
+if (assets.workers_dev !== false) problems.push('worker/email-assets: must not have a workers.dev address.');
+if (assets.vars || assets.d1_databases || assets.kv_namespaces || assets.r2_buckets) problems.push('worker/email-assets: must have no settings or storage. It serves two pictures.');
+for (const route of assets.routes ?? []) {
+  if (!/^blob\.davidokunlola\.com(\/\*)?$/.test(route.pattern ?? '')) problems.push(`worker/email-assets: unexpected address "${route.pattern}". It may only answer blob.davidokunlola.com.`);
+}
+const assetsSource = readFileSync(fileURLToPath(new URL('../worker/email-assets/src/index.ts', import.meta.url)), 'utf8');
+if (/console\.(log|info|warn|error)|Set-Cookie|set-cookie/.test(assetsSource)) problems.push('worker/email-assets: must not log or set cookies.');
+
 if (problems.length) {
   console.error('Worker check failed:');
   for (const problem of problems) console.error(`  - ${problem}`);
   process.exit(1);
 }
-console.log('Worker check passed: the test-only sign-in is confined to the test copy.');
+console.log('Worker check passed: the test-only sign-in is confined to the test copy; the email pictures Worker keeps no logs.');

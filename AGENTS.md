@@ -26,6 +26,7 @@ Run `npm run check` and one of the browser test commands before finishing any ch
 - Private rooms, invitations, real-time features, AI integrations and billing are roadmap items. Do not build them early, and never present a mock network operation as a real feature.
 - The guest experience from Milestone 1 keeps working with no account and no server. Signing in and sharing are additions: nothing leaves the device unless its owner shares it.
 - Milestone 2 has one server, the sharing server in `worker/api/` (a Cloudflare Worker with a D1 database), on free infrastructure only. Do not add another backend, an authentication service, a paid plan or an AI API without the maintainer deciding it. Milestone 2 decisions are discussed with the maintainer before they are recorded or built (see the note at the top of MILESTONE-2.md).
+- `worker/email-assets/` is not a second backend: it serves the pictures in the sign-in email (a mascot, and a light and a dark banner) from `blob.davidokunlola.com/email/` and nothing else, with no data, no secrets and no logs (maintainer's decision, 2 December 2026). Do not add anything to it, and never put anything about the reader in a picture's address.
 - The feedback relay in `worker/feedback/` is separate and optional: with `FEEDBACK_ENDPOINT` in `lib/feedback.ts` set to `''`, Blob sends no feedback. Do not route anything else through it.
 - Do not publish to the Chrome Web Store, create paid infrastructure, or use production credentials. Deploying is the maintainer's step.
 

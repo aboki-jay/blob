@@ -166,6 +166,30 @@ Known gaps, on purpose:
 
 ## Milestone 2, step 7: signing in by emailed code (popup)
 
+### 2 December 2026 — sign-in email design handoff to Claude
+
+Updated [the HTML email](email/sign-in-code.html), [its README](email/README.md), [artwork credits](../THIRD_PARTY.md), this entry and eight local previews. The subject is **Your Blob sign-in code** and the hidden inbox preview is **Enter this code in Blob within 10 minutes.**
+
+Serve the [transparent logo](email/assets/logo.png) (48 × 48, 4,467 bytes), [light banner](email/assets/banner.png) (1,024 × 400, 122,595 bytes) and [dark banner](email/assets/banner-dark.png) (1,024 × 400, 122,954 bytes) under their filenames at `https://blob.davidokunlola.com/email/`. The dark banner is a losslessly optimized 2× PNG export from the [dark frame’s Header](https://www.figma.com/design/Fcy1Fpb2zNZALUhRbNjkUC/Blob?node-id=450-4362). Both themes use the same wording and the footer tagline **Drop a thought. Start a conversation.**
+
+Exact replacement plain-text body:
+
+```text
+Verify your Blob sign-in
+
+We received a request to sign in to Blob with the following code. Enter it in Blob where you started signing in.
+
+{{{CODE}}}
+
+If you didn’t try to sign in to Blob, you can ignore this email. The code stays active for 10 minutes.
+```
+
+Local Chromium previews at [320px with images](screenshots/sign-in-code-320-images-shown.png), [320px blocked](screenshots/sign-in-code-320-images-blocked.png), [640px with images](screenshots/sign-in-code-640-images-shown.png) and [640px blocked](screenshots/sign-in-code-640-images-blocked.png) cover both `004219` and `918273`. The image requests resolve from local PNGs or are blocked for these captures. Hosted delivery and mail-client rendering await Claude’s deployment.
+
+Dark previews at [320px with pictures](screenshots/sign-in-code-320-dark-images-shown.png), [320px blocked](screenshots/sign-in-code-320-dark-images-blocked.png), [640px with pictures](screenshots/sign-in-code-640-dark-images-shown.png) and [640px blocked](screenshots/sign-in-code-640-dark-images-blocked.png) use the same layout. Chromium displayed exactly one banner in each theme. Removing the style block restored the light palette and light banner even with a dark preference. The code remained a single selectable text run in all eight cases. The 5,129-byte HTML contains only the three approved asset addresses and no links.
+
+All nine email-code browser flows passed with `npm run test:e2e:harness -- --grep "email code:"`. `npm run check` passed typechecking and 240 of 242 unit tests. The expected differences in `tests/unit/api-email.test.ts` were “uses docs/email/sign-in-code.html exactly” and “uses the documented subject and plain-text body”. Claude should sync the Worker template, include the transparent logo and dark banner in the image deployment, then check both themes in a real inbox.
+
 Built 1 December 2026, from the maintainer's brief and the frontend handoff above. The decisions and the choices made while building are in [MILESTONE-2.md](MILESTONE-2.md), "Sign-in code: as built".
 
 What exists:
@@ -203,6 +227,22 @@ On the deployed test copy, 1 and 2 December 2026:
 | **A real code, received and entered by the maintainer in Chrome** | **Reported working, 2 December 2026.** The test database agrees as far as counts can: one email identity, one code issued and used, no wrong tries, no code left waiting, one live session, and still no shared conversations or comments. |
 
 One thing this settles from step 2: the Google session that was live on 28 November is gone and one session remains, so signing out does reach the server.
+
+The designed email (2 December 2026). The maintainer designed a new sign-in email, light and dark, with a mascot and a banner. Three decisions are recorded in MILESTONE-2.md under "Sign-in email design decisions": it says "sign in" not "sign up"; its pictures are served from `https://blob.davidokunlola.com/email/`; and it has a dark version for mail apps in dark mode. The interface pass (Codex) built the template; its handoff is the entry above dated 2 December.
+
+What Claude did with it, and what ran:
+
+| Step | Result |
+| --- | --- |
+| The finished template checked against the agreed rules | One code slot; no links, forms or scripts; the only addresses are the three pictures; "sign in" wording with no "sign up"; the hidden preview line; light by default with one dark-mode rule. Looked at Codex's captures at 640px dark and 320px with pictures blocked. |
+| Copied into the server (`worker/api/src/email-template.ts`), tests updated | `npm run check` passes: 244 unit tests in 13 files, the build, the manifest check and the worker check. The tests that pin the server's copy to `docs/email/` pass again, and now also require no links and no address but Blob's three pictures. |
+| `worker/email-assets/`, the picture address | 8 unit tests pass, including two that tie it to the template: every picture the email names is one it serves and exists as a PNG of sensible size, and it serves nothing the email does not use. `npm run check:worker` guards it against logging, a `workers.dev` address or any other address. |
+| The picture address, live | Deployed first by the maintainer (light banner and mascot), then by Claude at the maintainer's request to add the dark banner. All three addresses answer with files identical to the project's; `/`, `/email/`, another file name, `/api/v1/health` and `/t/abc` answer "Not found"; no cookie is set. |
+| On Cloudflare's runtime locally | `npm run test:email` passes with the new wording, including a new step that the HTML has no links and fetches only Blob's pictures. |
+| `npm run test:e2e:harness` | 45 passed, 1 skipped. |
+| The test copy redeployed with the new email | Done. `npm run test:smoke` passed against it (41 steps), and email sign-in still answers there. |
+
+**The designed email in a real inbox: reported right, 2 December 2026.** After the redeploy the maintainer requested a code, received the new email and said it looks right. The test database agrees as far as counts can: one code on record, used, with no wrong tries; one live session; no shared conversations. It also shows two email identities, so this sign-in used a different address from the first one, and each address is its own account as designed. Not written down: which mail app it was, whether it was in dark mode, whether the pictures loaded without being allowed, and what the inbox preview line read. Gmail is known to ignore a design's own dark version, so Gmail readers see the light design or Gmail's adjustment of it.
 
 The steps the maintainer followed, kept for the next deploy:
 

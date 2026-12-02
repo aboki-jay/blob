@@ -94,7 +94,8 @@ check('the screen is told the masked address and the deadlines', first?.maskedEm
 check('one email reached the stand-in', inbox.length === 1, inbox.length);
 const email = inbox[0];
 check('it went to the address asked for, from the configured sender', email?.to === ada && /^Blob <no-reply@/.test(email?.from ?? ''), { to: email?.to, from: email?.from });
-check('subject and plain text are the approved ones', email?.subject === 'Your Blob sign-in code' && /^Enter this code in Blob within 10 minutes\.\n\n[0-9]{6}\n\nHave feedback about Blob\? Write to blob@davidokunlola\.com\.\n$/.test(email?.text ?? ''), email?.text);
+check('subject and plain text are the approved ones', email?.subject === 'Your Blob sign-in code' && /^Verify your Blob sign-in\n\nWe received a request to sign in to Blob with the following code\. Enter it in Blob where you started signing in\.\n\n[0-9]{6}\n\nIf you didn’t try to sign in to Blob, you can ignore this email\. The code stays active for 10 minutes\.\n$/.test(email?.text ?? ''), email?.text);
+check('the HTML has no links, and fetches only Blob’s own three pictures', !/href/i.test(email?.html ?? '') && [...new Set((email?.html ?? '').match(/https?:\/\/[^"' )>]+/g))].every((address) => /^https:\/\/blob\.davidokunlola\.com\/email\/(logo|banner|banner-dark)\.png$/.test(address)));
 const code = codeIn(email);
 check('the HTML carries the same six characters, once', code.length === 6 && email!.html.split(code).length === 2 && !email!.html.includes('{{{'));
 check('the request to the email service is well formed', email?.headers.authorization?.toString().startsWith('Bearer ') === true && Boolean(email?.headers['user-agent']) && email?.headers['idempotency-key'] === `blob-code-${first.id}`, {

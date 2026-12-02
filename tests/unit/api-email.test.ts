@@ -49,13 +49,25 @@ describe('asking for a code', () => {
     const email = server.mail.sent[0]!;
     const code = codeIn(server);
     expect(email).toMatchObject({ from: FROM, to: 'Ada@Example.com', subject: 'Your Blob sign-in code' });
-    expect(email.text).toBe(`Enter this code in Blob within 10 minutes.\n\n${code}\n\nHave feedback about Blob? Write to blob@davidokunlola.com.\n`);
+    expect(email.text).toBe(
+      `Verify your Blob sign-in\n\nWe received a request to sign in to Blob with the following code. Enter it in Blob where you started signing in.\n\n${code}\n\nIf you didn’t try to sign in to Blob, you can ignore this email. The code stays active for 10 minutes.\n`,
+    );
     // The code appears once in the HTML, as text that can be selected and copied.
     expect(email.html.split(code)).toHaveLength(2);
     expect(email.html).not.toContain('{{{');
+    // What an inbox shows as the preview, and what the email says: signing in, never signing up.
     expect(email.html).toContain('Enter this code in Blob within 10 minutes.');
-    // Nothing about any conversation, page or person, and nothing to click but the feedback address.
-    expect([...email.html.matchAll(/href="([^"]+)"/g)].map((match) => match[1])).toEqual(['mailto:blob@davidokunlola.com']);
+    expect(email.html).toContain('Verify your Blob sign-in');
+    expect(`${email.html} ${email.text}`).not.toMatch(/sign[- ]?up|signing up/i);
+    // Nothing about any conversation, page or person, and nothing at all to click.
+    expect(email.html).not.toMatch(/href|<a[\s>]|<form|<script|<button/i);
+    // The only things it fetches are Blob's own three pictures, whose addresses say nothing about the reader.
+    expect([...new Set(email.html.match(/https?:\/\/[^"' )>]+/g))].sort()).toEqual([
+      'https://blob.davidokunlola.com/email/banner-dark.png',
+      'https://blob.davidokunlola.com/email/banner.png',
+      'https://blob.davidokunlola.com/email/logo.png',
+    ]);
+    expect(email.html).not.toMatch(/[?&#][^"']*(ada|example|code=|id=)/i);
     // A retry by the server cannot deliver twice: the email carries a key Resend remembers.
     expect(email.idempotencyKey).toBe(`blob-code-${reply.body.challenge.id}`);
   });

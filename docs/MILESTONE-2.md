@@ -104,6 +104,16 @@ Choices made while building, for the maintainer to know and overrule:
 - **Where the pending request lives.** In the browser's memory (`chrome.storage.session`), with the address: never on disk, never readable from web pages, gone when the browser closes. If the browser is closed mid sign-in, the person asks for a new code.
 - **A code that was emailed but not confirmed.** If the email went out and the server then failed before switching the code on, that code will not work and the person is told the send failed. Rare, and it errs toward never accepting a code the server did not confirm.
 
+### Sign-in email design decisions (2 December 2026)
+
+Settled with the maintainer when the designed email replaced the plain one.
+
+- **It says "sign in", never "sign up".** The same email is sent on every sign-in by code, not only the first, so the design's "Verify your Blob sign-up" became **Verify your Blob sign-in**, with: "We received a request to sign in to Blob with the following code. Enter it in Blob where you started signing in." and "If you didn’t try to sign in to Blob, you can ignore this email. The code stays active for 10 minutes." It says "in Blob", not "in the extension popup", because the same email will serve the recipients' web page.
+- **Pictures served from Blob's own address.** The mascot and the banner (light and dark) are fetched by mail apps from `https://blob.davidokunlola.com/email/`, by a tiny Worker in `worker/email-assets/` that serves those files and nothing else, sets no cookies and keeps no logs. This is a second Worker beside the sharing server, agreed for this purpose only. It uses the address before the real service exists; when the real service takes the address over in step 4 it serves the pictures itself.
+- **No links at all.** The earlier feedback line ("Have feedback about Blob? Write to…") is dropped. A sign-in email with nothing to click is the safer habit to teach.
+- **Light and dark.** The first decision was light only. The same day the maintainer added a dark version of the design, so that someone whose mail app is in dark mode is not shown a bright email: dark colours, and a dark banner (`banner-dark.png`) in place of the light one. Mail apps that do not support this show the light version. Either way it must still read properly with pictures blocked: the heading, the wording, the code and the note are real text.
+- The picture addresses must never carry anything about the reader (no code, address or identifier). That would make them trackers.
+
 Left as they are, and worth a look:
 
 - The approved template has no hidden preview line, so most mail apps will show "Blob Your sign-in code Enter this code…" as the preview, not the documented "Enter this code in Blob within 10 minutes." The template was not altered.

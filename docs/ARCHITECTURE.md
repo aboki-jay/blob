@@ -144,6 +144,10 @@ How it is tested:
 - The rules run against the real request handler and the real statements, with a stand-in database built on the SQLite in Node (`tests/unit/d1.ts`), which copies D1's all-or-nothing batches.
 - The 150-person load test (`tests/load/scenario.ts`) runs the scenario the maintainer agreed. In the unit tests it checks nothing is lost or doubled and that no request needs more database work than the free plan allows. The same scenario can be pointed at a running server. A separate test breaks the server on purpose to prove the load test notices.
 
+## Email pictures
+
+`worker/email-assets/`: a Worker with no database, secrets or settings, which serves `docs/email/assets/logo.png`, `banner.png` and `banner-dark.png` at `https://blob.davidokunlola.com/email/` for the sign-in email, and answers "Not found" to everything else. Mail apps fetch pictures from a web address, so the email names these three; the dark banner is shown by mail apps in dark mode. It sets no cookies, passes nothing from the request on, and keeps no logs. When the real sharing service takes that address it will serve the pictures itself and this Worker goes. See [worker/email-assets/README.md](../worker/email-assets/README.md).
+
 ## Not supported
 
 Content inside embedded frames, closed shadow roots, canvas-drawn interfaces, PDFs, local files, and browser pages (`chrome://`, the Chrome Web Store). Elements inside an open shadow root are anchored to the component that contains them.
