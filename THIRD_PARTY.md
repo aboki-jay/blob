@@ -4,6 +4,7 @@ Blob's own code is MIT licensed (see [LICENSE](LICENSE)). The built extension al
 
 | What | Where | Licence |
 | --- | --- | --- |
+| Google G on the Google sign-in button | [Google Identity artwork](https://developers.google.com/static/identity/images/g-logo.png), bundled locally | Google trademark, used under the [Sign in with Google branding guidelines](https://developers.google.com/identity/branding-guidelines) |
 | Inter (font) | bundled from `@fontsource-variable/inter` | SIL Open Font License 1.1 |
 | Geist (font) | bundled from `@fontsource-variable/geist` | SIL Open Font License 1.1 |
 | Appearance icons (moon, sun-dim and monitor-cog) | [Lucide](https://github.com/lucide-icons/lucide/tree/main/icons) | [Lucide and Feather licence notices](public/LUCIDE-LICENSE.txt) |

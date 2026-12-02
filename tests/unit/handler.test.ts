@@ -18,6 +18,9 @@ function setup() {
       status: vi.fn(async () => ({ available: true, account: null, failed: false })),
       signIn: vi.fn(async () => ({ name: 'Ada Lovelace' })),
       signOut: vi.fn(async () => undefined),
+      requestEmailCode: vi.fn(async () => ({ id: 'challenge-0123456789', maskedEmail: 'a•••@example.com', expiresAt: 1, resendAt: 1 })),
+      resendEmailCode: vi.fn(async () => ({ id: 'challenge-0123456789', maskedEmail: 'a•••@example.com', expiresAt: 1, resendAt: 1 })),
+      verifyEmailCode: vi.fn(async () => 'accepted' as const),
     },
   };
   return { area, deps };

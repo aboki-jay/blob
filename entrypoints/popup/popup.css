@@ -199,8 +199,8 @@ button {
   height: 16px;
   padding: 0 3px;
   border-radius: 9999px;
-  background: var(--primary);
-  color: #fff;
+  background: var(--primary-focus);
+  color: var(--primary);
   font-size: 9px;
   line-height: 16px;
   font-weight: 600;
@@ -542,6 +542,14 @@ button {
   border-radius: 8px;
 }
 
+.btn--google {
+  gap: 8px;
+  background: var(--bg-base);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+.btn--google:hover:not(:disabled) { background: var(--bg-fill1); }
+
 .btn--soft {
   background: var(--primary-accent);
   color: var(--primary);
@@ -797,9 +805,11 @@ button {
 }
 
 /* Sign out: the same arrow, turned round. */
+.footer__login--out { color: var(--error-text); }
 .footer__login--out .icon svg {
   transform: scaleX(-1);
 }
+.footer__login--out .icon path { stroke: currentColor; }
 
 .footer__login:disabled {
   opacity: 0.45;

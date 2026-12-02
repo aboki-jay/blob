@@ -110,6 +110,29 @@ export interface AccountInfo {
   expiresAt: number;
 }
 
+/** A sign-in code that has been emailed and is waiting to be typed in. All times are milliseconds since 1970. */
+export interface EmailChallenge {
+  /** The server's name for this request. */
+  id: string;
+  /** The address it went to, mostly hidden: "j•••@example.com". */
+  maskedEmail: string;
+  /** When the code stops working. */
+  expiresAt: number;
+  /** When another code may be asked for. */
+  resendAt: number;
+  /** True once five wrong codes have been tried. */
+  locked?: boolean;
+}
+
+/**
+ * A code request in progress, with the address it was sent to. Kept in the
+ * browser's memory only, and never the digits themselves.
+ */
+export interface PendingEmail {
+  challenge: EmailChallenge;
+  email: string;
+}
+
 /** Unsent text, keyed by `new:<pageKey>` or `reply:<threadId>`. */
 export type Drafts = Record<string, string>;
 

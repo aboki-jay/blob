@@ -2,7 +2,7 @@ import { API_URL, GOOGLE_CLIENT_ID, createAccountService } from '@/lib/account';
 import { FEEDBACK_ENDPOINT, postFeedback } from '@/lib/feedback';
 import { handleRequest, type Sender } from '@/lib/handler';
 import { activateTab, disableSite, showOnOpenTabs, syncSites } from '@/lib/sites';
-import { BlobStore, type StorageArea } from '@/lib/storage/store';
+import { BlobStore, PENDING_EMAIL_KEY, type StorageArea } from '@/lib/storage/store';
 
 /**
  * The background service worker. Chrome starts and stops it at will, so it
@@ -24,6 +24,15 @@ export default defineBackground(() => {
     fetch: (url, init) => fetch(url, init),
     now: Date.now,
     nonce: () => crypto.randomUUID().replaceAll('-', '') + crypto.randomUUID().replaceAll('-', ''),
+    // A code request in progress lives in the browser's memory: it survives this
+    // worker being stopped and the popup being closed, is never written to disk,
+    // is not readable from web pages, and is gone when the browser closes.
+    pending: browser.storage.session
+      ? {
+          read: async () => (await browser.storage.session.get(PENDING_EMAIL_KEY))[PENDING_EMAIL_KEY],
+          write: (value) => (value ? browser.storage.session.set({ [PENDING_EMAIL_KEY]: value }) : browser.storage.session.remove(PENDING_EMAIL_KEY)),
+        }
+      : undefined,
   });
 
   browser.runtime.onMessage.addListener((message, sender, sendResponse) => {

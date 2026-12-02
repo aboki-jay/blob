@@ -1451,15 +1451,14 @@ test('signing in: from the popup’s welcome screen, staying signed in, and sign
   await page.setViewportSize({ width: 450, height: 500 });
   await page.goto('/popup.html');
 
-  // With a sharing server, the welcome screen offers Google in place of the switched-off button.
+  // With a sharing server, the welcome screen opens the sign-in chooser.
   await expect(welcomeHeading(page)).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toHaveCount(0);
-  const google = page.getByRole('button', { name: 'Continue with Google' });
-  await expect(google).toBeEnabled();
   // The welcome keeps its measured layout: two 268 x 36 buttons, 12px apart.
   const buttons = await page.evaluate(() => [...document.querySelectorAll('.welcome__actions button')].map((button) => { const r = button.getBoundingClientRect(); return [r.width, r.height]; }));
   expect(buttons).toEqual([[268, 36], [268, 36]]);
-  await google.click();
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Email me a code' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Continue with Google' }).click();
 
   // Signed in: the usual popup, with a name where "Guest" was and Sign out where Login was.
   await expect(page.getByRole('heading', { name: '1 Blob on this website' })).toHaveCount(0); // the popup's tab is another website
@@ -1519,6 +1518,7 @@ test('signing in: from the popup’s welcome screen, staying signed in, and sign
 
   // And "Login" in the footer signs in again.
   await page.getByRole('button', { name: 'Login' }).click();
+  await page.getByRole('button', { name: 'Continue with Google' }).click();
   await expect(page.locator('.chip')).toContainText('Ada Lovelace');
 });
 
@@ -1530,10 +1530,11 @@ test('signing in: closing Google’s window changes nothing; a failure says so a
   await page.goto('/popup.html');
   const google = page.getByRole('button', { name: 'Continue with Google' });
 
-  // The person closes Google's window: still the welcome screen, no complaint, nothing sent or saved.
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  // Closing Google's window returns to the method chooser.
   await google.click();
   await expect(google).toBeEnabled();
-  await expect(welcomeHeading(page)).toBeVisible();
+  await expect(page.getByLabel('Email', { exact: true })).toBeVisible();
   await expect(page.getByRole('alert')).toHaveCount(0);
   expect((await signInState(page)).serverCalls).toEqual([]);
   expect(await page.evaluate(() => chrome.storage.local.get(['blob:account', 'blob:session']))).toEqual({});
@@ -1542,7 +1543,7 @@ test('signing in: closing Google’s window changes nothing; a failure says so a
   await setSignInOutcome(page, 'server-down');
   await google.click();
   await expect(page.getByRole('alert')).toHaveText('Couldn’t sign in. Try again.');
-  await expect(welcomeHeading(page)).toBeVisible();
+  await expect(page.getByLabel('Email', { exact: true })).toBeVisible();
   await expect(google).toBeEnabled();
   expect(await page.evaluate(() => chrome.storage.local.get(['blob:account', 'blob:session']))).toEqual({});
   // The message does not push the buttons out of the popup.
@@ -1630,6 +1631,7 @@ test('signing in: a sign-in that has run its course quietly becomes Guest, and w
   await signInSetup(page);
   await page.setViewportSize({ width: 450, height: 500 });
   await page.goto('/popup.html');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.getByRole('button', { name: 'Continue with Google' }).click();
   await expect(page.locator('.chip')).toContainText('Ada Lovelace');
 
@@ -1714,4 +1716,303 @@ test('signing in: the bottom navigation’s Sign in works, and it then shows who
   await expect(drawer(page).getByText('To be resolved').first()).toBeVisible();
   // And the drawer agrees about who is signed in.
   await expect(drawer(page).getByLabel('Profile: Ada Lovelace')).toHaveText('AL');
+});
+
+/* ---------- Signing in by emailed code (Milestone 2, step 7) ---------- */
+
+/**
+ * The popup's email screens, connected to the background. Email goes to a
+ * local mail stand-in (see harness.ts): tests read the code from its inbox as a
+ * person would from their email. No test sends real email.
+ */
+const mailState = (page: Page) => page.evaluate(() => (globalThis as any).__blobHarness.mail as { inbox: { to: string; code: string }[]; decided: number });
+const latestCode = async (page: Page) => (await mailState(page)).inbox.at(-1)!.code;
+const setMail = (page: Page, settings: Record<string, string>) => page.evaluate((given) => Object.assign((globalThis as any).__blobHarness.mail, given), settings);
+/** Moves time on for the stand-ins: what the browser remembers of the request, and the imitation server's copy. */
+const ageCode = (page: Page, change: { expired?: boolean; canResend?: boolean }) =>
+  page.evaluate((how) => {
+    const memory = JSON.parse(sessionStorage.getItem('blob-harness-session') ?? '{}');
+    const pending = memory['blob:pending-email'];
+    const codes = JSON.parse(sessionStorage.getItem('blob-harness-codes') ?? '[]');
+    if (how.expired) {
+      pending.challenge.expiresAt = Date.now() - 1000;
+      for (const code of codes) code.expiresAt = Date.now() - 1000;
+    }
+    if (how.canResend) pending.challenge.resendAt = Date.now() - 1000;
+    sessionStorage.setItem('blob-harness-session', JSON.stringify(memory));
+    sessionStorage.setItem('blob-harness-codes', JSON.stringify(codes));
+  }, change);
+const otpField = (page: Page) => page.getByLabel('6-digit verification code');
+const differentFrom = (code: string) => (code === '111111' ? '222222' : '111111');
+
+/** Opens the popup's sign-in chooser and asks for a code to be emailed. */
+async function askForCode(page: Page, address = 'ada@example.com') {
+  await popupSetup(page, { tab: wise });
+  await signInSetup(page);
+  await page.setViewportSize({ width: 450, height: 500 });
+  await page.goto('/popup.html');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByLabel('Email', { exact: true }).fill(address);
+  await page.getByRole('button', { name: 'Email me a code' }).click();
+  await expect(page.getByRole('heading', { name: 'Enter the 6-digit code' })).toBeVisible();
+}
+
+test('email code: asking for one, typing it in, and being signed in for real', async ({ page, driver }) => {
+  test.skip(!HARNESS, 'Uses the local mail stand-in and stand-ins for the sharing server.');
+  await askForCode(page, 'ada@example.com');
+  await expect(page.getByText('a•••@example.com')).toBeVisible();
+  await expect(otpField(page)).toHaveValue('');
+  await expect(page.getByRole('button', { name: /Resend code in 0[01]:\d\d/ })).toBeDisabled();
+  // One email went out, to the address typed.
+  expect((await mailState(page)).inbox.map((email) => email.to)).toEqual(['ada@example.com']);
+  // The code screen keeps the popup's size.
+  expect(await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight])).toEqual([450, 500]);
+
+  // A wrong code: said so, the field is emptied and stays usable, and no email is sent by it.
+  const code = await latestCode(page);
+  await otpField(page).fill(differentFrom(code));
+  await expect(page.getByRole('alert')).toHaveText('That code didn’t work. Check your most recent code.');
+  await expect(otpField(page)).toHaveValue('');
+  expect((await mailState(page)).inbox).toHaveLength(1);
+
+  // Part of a code waits for the rest; the sixth digit checks it without a button.
+  await otpField(page).fill(code.slice(0, 4));
+  await expect(page.getByText('Verifying code…')).toHaveCount(0);
+  await otpField(page).fill(code);
+
+  // Signed in: the usual popup, showing the account the background really holds.
+  await expect(page.getByRole('button', { name: 'Use Blob on this page' })).toBeVisible();
+  await expect(page.locator('.chip')).toContainText('Blob user');
+  await expect(page.getByRole('button', { name: 'Sign out' })).toBeEnabled();
+  await expectPopupFits(page);
+
+  // What is kept. On disk: the name, the expiry and (apart) the session's secret; the welcome answered.
+  const saved = await driver.stored(page);
+  expect(saved['blob:account']).toMatchObject({ name: 'Blob user' });
+  expect(saved['blob:session']).toBe(SESSION_SECRET);
+  expect(saved['blob:settings']).toMatchObject({ onboarded: true });
+  // Not on disk: the address, or any digits typed.
+  const disk = JSON.stringify(saved);
+  expect(disk).not.toContain('ada@example.com');
+  expect(disk).not.toContain(code);
+  expect(disk).not.toContain(differentFrom(code));
+  // In the browser's memory: nothing left of the request.
+  expect(await page.evaluate(() => sessionStorage.getItem('blob-harness-session'))).not.toContain('pending-email');
+  // The popup itself was never handed the secret.
+  const replies = await page.evaluate(() => JSON.stringify((globalThis as any).__blobHarness.requests));
+  expect(replies).not.toContain(SESSION_SECRET);
+
+  // Reopening: still signed in, straight to the usual popup.
+  await page.reload();
+  await expect(page.locator('.chip')).toContainText('Blob user');
+  await expect(page.getByRole('heading', { name: 'Enter the 6-digit code' })).toHaveCount(0);
+});
+
+test('email code: pasting it works, with or without a space or dash', async ({ page }) => {
+  test.skip(!HARNESS, 'Uses the local mail stand-in and stand-ins for the sharing server.');
+  await askForCode(page);
+  const code = await latestCode(page);
+  await otpField(page).evaluate((input, pasted) => {
+    const data = new DataTransfer();
+    data.setData('text', pasted);
+    input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  }, `${code.slice(0, 3)}-${code.slice(3)}`);
+  await expect(page.locator('.chip')).toContainText('Blob user');
+});
+
+test('email code: closing the popup to read the email, then reopening it, carries on', async ({ page }) => {
+  test.skip(!HARNESS, 'Uses the local mail stand-in and stand-ins for the sharing server.');
+  await askForCode(page, 'grace@example.com');
+  await otpField(page).fill('12'); // a couple of digits typed, then the popup is closed
+  const before = await page.evaluate(() => JSON.parse(sessionStorage.getItem('blob-harness-session')!)['blob:pending-email']);
+
+  await page.reload(); // the popup closes and is opened again
+  // Straight back to the code, for the same address, with an empty field and the original deadlines.
+  await expect(page.getByRole('heading', { name: 'Enter the 6-digit code' })).toBeVisible();
+  await expect(page.getByText('g•••@example.com')).toBeVisible();
+  await expect(otpField(page)).toHaveValue('');
+  await expect(page.getByRole('button', { name: /Resend code in/ })).toBeDisabled();
+  expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem('blob-harness-session')!)['blob:pending-email'])).toEqual(before);
+  // Reopening sent no email, and the digits typed earlier were not kept anywhere.
+  expect((await mailState(page)).inbox).toHaveLength(1);
+  expect(await page.evaluate(() => sessionStorage.getItem('blob-harness-session'))).not.toContain('"12"');
+
+  // "Change email" has the address ready to edit; "Back" returns to the code.
+  await page.getByRole('button', { name: 'Change email' }).click();
+  await expect(page.getByLabel('Email', { exact: true })).toHaveValue('grace@example.com');
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+
+  // The code from the first email still works.
+  await otpField(page).fill(await latestCode(page));
+  await expect(page.locator('.chip')).toContainText('Blob user');
+});
+
+test('email code: a delivery failure is said plainly, and a failed resend leaves the first code working', async ({ page }) => {
+  test.skip(!HARNESS, 'Uses the local mail stand-in and stand-ins for the sharing server.');
+  await popupSetup(page, { tab: wise });
+  await signInSetup(page);
+  await page.setViewportSize({ width: 450, height: 500 });
+  await page.goto('/popup.html');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+
+  // The email service is unavailable: no code screen, no claim that anything was sent.
+  await setMail(page, { delivery: 'fails' });
+  await page.getByLabel('Email', { exact: true }).fill('ada@example.com');
+  await page.getByRole('button', { name: 'Email me a code' }).click();
+  await expect(page.getByRole('alert')).toHaveText('Couldn’t send your code. Retry or use Google.');
+  await expect(page.getByRole('heading', { name: 'Enter the 6-digit code' })).toHaveCount(0);
+  expect((await mailState(page)).inbox).toEqual([]);
+  // Reopening the popup does not pretend a code is waiting.
+  await page.reload();
+  await expect(welcomeHeading(page)).toBeVisible();
+
+  // It recovers: "Try again" sends.
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByLabel('Email', { exact: true }).fill('ada@example.com');
+  await page.getByRole('button', { name: 'Email me a code' }).click();
+  await expect(page.getByRole('heading', { name: 'Enter the 6-digit code' })).toBeVisible();
+  const first = await latestCode(page);
+
+  // A minute later, resending fails: said on the code screen, and the first code is untouched.
+  await ageCode(page, { canResend: true });
+  await page.reload();
+  await setMail(page, { delivery: 'fails' });
+  await page.getByRole('button', { name: 'Resend code' }).click();
+  await expect(page.getByRole('alert')).toHaveText('Couldn’t resend. Your previous code still works.');
+  expect((await mailState(page)).inbox).toHaveLength(1);
+  await otpField(page).fill(first);
+  await expect(page.locator('.chip')).toContainText('Blob user');
+});
+
+test('email code: a successful resend retires the old code', async ({ page }) => {
+  test.skip(!HARNESS, 'Uses the local mail stand-in and stand-ins for the sharing server.');
+  await askForCode(page);
+  const first = await latestCode(page);
+  await ageCode(page, { canResend: true });
+  await page.reload();
+  await page.getByRole('button', { name: 'Resend code' }).click();
+  await expect(page.getByRole('status')).toHaveText('New code sent. Use the most recent code.');
+  await expect(page.getByRole('button', { name: /Resend code in/ })).toBeDisabled();
+  const second = await latestCode(page);
+  expect((await mailState(page)).inbox).toHaveLength(2);
+  if (second !== first) {
+    await otpField(page).fill(first);
+    await expect(page.getByRole('alert')).toHaveText('That code didn’t work. Check your most recent code.');
+  }
+  await otpField(page).fill(second);
+  await expect(page.locator('.chip')).toContainText('Blob user');
+});
+
+test('email code: correcting the address sends to the new one and drops the old code', async ({ page }) => {
+  test.skip(!HARNESS, 'Uses the local mail stand-in and stand-ins for the sharing server.');
+  await askForCode(page, 'ada@exmaple.com');
+  const mistaken = await latestCode(page);
+  await page.getByRole('button', { name: 'Change email' }).click();
+  const field = page.getByLabel('Email', { exact: true });
+  await expect(field).toHaveValue('ada@exmaple.com');
+
+  // Sending to the corrected address fails: the edit is kept, and the first request is still there behind "Back".
+  await field.fill('ada@example.com');
+  await setMail(page, { delivery: 'fails' });
+  await page.getByRole('button', { name: 'Email me a code' }).click();
+  await expect(page.getByRole('alert')).toHaveText('Couldn’t send to this address. Try again.');
+  await expect(field).toHaveValue('ada@example.com');
+  await page.reload(); // even across a reopening, the first request is the one that is pending
+  await expect(page.getByText('a•••@exmaple.com')).toBeVisible();
+
+  // Now it sends: the screen switches to the corrected address.
+  await page.getByRole('button', { name: 'Change email' }).click();
+  await field.fill('ada@example.com');
+  await page.getByRole('button', { name: 'Email me a code' }).click();
+  await expect(page.getByText('a•••@example.com')).toBeVisible();
+  expect((await mailState(page)).inbox.map((email) => email.to)).toEqual(['ada@exmaple.com', 'ada@example.com']);
+  const corrected = await latestCode(page);
+  if (corrected !== mistaken) {
+    await otpField(page).fill(mistaken);
+    await expect(page.getByRole('alert')).toHaveText('That code didn’t work. Check your most recent code.');
+  }
+  await otpField(page).fill(corrected);
+  await expect(page.locator('.chip')).toContainText('Blob user');
+});
+
+test('email code: a dropped connection offers Retry, which finishes the same attempt once', async ({ page }) => {
+  test.skip(!HARNESS, 'Uses the local mail stand-in and stand-ins for the sharing server.');
+  await askForCode(page);
+  const code = await latestCode(page);
+  await setMail(page, { connection: 'drops' });
+  await otpField(page).fill(code);
+  await expect(page.getByRole('alert')).toHaveText('Couldn’t confirm sign-in.');
+  // The digits stay in the open popup; nobody is signed in yet.
+  await expect(otpField(page)).toHaveValue(code);
+  expect(await page.evaluate(() => chrome.storage.local.get(['blob:account', 'blob:session']))).toEqual({});
+
+  await setMail(page, { connection: 'ok' });
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await expect(page.locator('.chip')).toContainText('Blob user');
+  // The server decided that try once; the retry was given the same answer.
+  expect((await mailState(page)).decided).toBe(1);
+});
+
+test('email code: five wrong codes lock it, an expired one says so, and both survive reopening', async ({ page }) => {
+  test.skip(!HARNESS, 'Uses the local mail stand-in and stand-ins for the sharing server.');
+  await askForCode(page);
+  const code = await latestCode(page);
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    await otpField(page).fill(differentFrom(code));
+    if (attempt < 5) await expect(page.getByRole('alert')).toHaveText('That code didn’t work. Check your most recent code.');
+    if (attempt < 5) await expect(otpField(page)).toHaveValue('');
+  }
+  await expect(page.getByRole('heading', { name: 'Too many attempts' })).toBeVisible();
+  await expect(page.getByText('Request a new code to continue.')).toBeVisible();
+  await expect(otpField(page)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Send a new code in/ })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Change email' })).toBeEnabled();
+
+  // Reopened: still locked, not a fresh field to guess in.
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Too many attempts' })).toBeVisible();
+  await expect(page.getByText('a•••@example.com')).toBeVisible();
+
+  // Once the minute is up, a new code can be sent, and it works.
+  await ageCode(page, { canResend: true });
+  await page.reload();
+  await page.getByRole('button', { name: 'Send a new code' }).click();
+  await expect(page.getByRole('heading', { name: 'Enter the 6-digit code' })).toBeVisible();
+
+  // Ten minutes pass before it is entered.
+  await ageCode(page, { expired: true, canResend: true });
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Your code has expired' })).toBeVisible();
+  await expect(otpField(page)).toHaveCount(0);
+  await page.getByRole('button', { name: 'Send a new code' }).click();
+  await expect(page.getByRole('heading', { name: 'Enter the 6-digit code' })).toBeVisible();
+  await otpField(page).fill(await latestCode(page));
+  await expect(page.locator('.chip')).toContainText('Blob user');
+});
+
+test('email code: switching to Google while a code is pending, and the page’s copy of Blob learns nothing', async ({ page, driver }) => {
+  test.skip(!HARNESS, 'Uses the local mail stand-in and stand-ins for the sharing server.');
+  await askForCode(page, 'ada@example.com');
+  // Cancelling Google comes back to the pending code.
+  await setSignInOutcome(page, 'cancel');
+  await page.getByRole('button', { name: 'Use another sign-in method' }).click();
+  await page.getByRole('button', { name: 'Continue with Google' }).click();
+  await expect(page.getByRole('heading', { name: 'Enter the 6-digit code' })).toBeVisible();
+  await expect(page.getByText('a•••@example.com')).toBeVisible();
+
+  // On a web page, Blob's drawer still offers Google only, and is told nothing about the pending email.
+  await driver.open(page);
+  expect(await page.evaluate(() => chrome.runtime.sendMessage({ type: 'account/status' }))).toEqual({ ok: true, data: { available: true, account: null, failed: false } });
+  expect(await page.evaluate(() => chrome.runtime.sendMessage({ type: 'auth/email-request', email: 'eve@example.com' }))).toMatchObject({ ok: false, error: 'forbidden' });
+  await blob(page).click();
+  await expect(drawer(page).getByRole('button', { name: 'Continue with Google' })).toBeVisible();
+  await expect(drawer(page).getByLabel('Email', { exact: true })).toHaveCount(0);
+
+  // Signing in with Google instead clears the waiting code.
+  await page.goto('/popup.html');
+  await setSignInOutcome(page, 'ok');
+  await page.getByRole('button', { name: 'Use another sign-in method' }).click();
+  await page.getByRole('button', { name: 'Continue with Google' }).click();
+  await expect(page.locator('.chip')).toContainText('Ada Lovelace');
+  expect(await page.evaluate(() => sessionStorage.getItem('blob-harness-session'))).not.toContain('pending-email');
 });

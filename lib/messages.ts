@@ -31,6 +31,12 @@ export type Request =
   | { type: 'account/sign-in' }
   /** Ends the sign-in. Everything saved on the device is kept. */
   | { type: 'account/sign-out' }
+  /** Popup only: email a sign-in code. `previousId` is the request it replaces after a corrected address. */
+  | { type: 'auth/email-request'; email: string; previousId?: string }
+  /** Popup only: email a fresh code to the same address. */
+  | { type: 'auth/email-resend'; id: string }
+  /** Popup only: check a code. The digits go to the server and are not stored. `attemptId` is reused on a retry. */
+  | { type: 'auth/email-verify'; id: string; code: string; attemptId: string }
   /** Popup only: show Blob on a tab the person just clicked the toolbar button on. */
   | { type: 'tab/activate'; tabId: number }
   /** Popup only: stop showing Blob on a website. Saved comments are kept. */
@@ -42,6 +48,8 @@ export type Response<T = unknown> = { ok: true; data: T } | { ok: false; error: 
 export type OverlayCommand = { type: 'overlay/ping' } | { type: 'overlay/open' } | { type: 'overlay/unmount' };
 
 const DRAFT_KEY = /^(new|reply):.{1,2100}$/s;
+/** The server's name for an emailed-code request. */
+const isChallengeId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{16,64}$/.test(value);
 
 // The checks shared with the sharing server live in input.ts.
 export { cleanBody, parseAnchor };
@@ -112,6 +120,18 @@ export function parseRequest(raw: unknown): Request | null {
       if (text.length > FEEDBACK_MAX || (!rating && !text)) return null;
       return { type: raw.type, rating: rating as Rating, text };
     }
+    case 'auth/email-request': {
+      // The server decides whether it is a real address; here it only has to be a sensible piece of text.
+      if (typeof raw.email !== 'string' || !raw.email.trim() || raw.email.length > 254) return null;
+      if (raw.previousId !== undefined && !isChallengeId(raw.previousId)) return null;
+      const request = { type: raw.type, email: raw.email.trim() } as const;
+      return raw.previousId ? { ...request, previousId: raw.previousId } : request;
+    }
+    case 'auth/email-resend':
+      return isChallengeId(raw.id) ? { type: raw.type, id: raw.id } : null;
+    case 'auth/email-verify':
+      if (!isChallengeId(raw.id) || typeof raw.code !== 'string' || !/^[0-9]{6}$/.test(raw.code) || !isId(raw.attemptId)) return null;
+      return { type: raw.type, id: raw.id, code: raw.code, attemptId: raw.attemptId };
     case 'tab/activate':
       return typeof raw.tabId === 'number' && Number.isInteger(raw.tabId) ? { type: raw.type, tabId: raw.tabId } : null;
     case 'site/disable':

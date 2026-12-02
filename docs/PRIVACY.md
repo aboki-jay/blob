@@ -29,6 +29,15 @@ If you choose "Continue with Google":
 - Google's signed answer is sent to Blob's sharing server (run on Cloudflare), which checks it. The server then keeps: a Blob account with your display name; a scramble of Google's account number, so it recognises you next time without holding the number itself; and a scramble of your sign-in session. It does not keep Google's answer.
 - On this device Blob saves your display name, when the sign-in ends (30 days later), and the session's secret. The secret stays in the extension's own storage and is not given to the part of Blob that is drawn on web pages.
 
+If you choose "Email me a code" instead:
+
+- You type an email address. Blob's server emails a six-digit code to it, and you type the code into Blob. There is no password.
+- **The email is delivered by another company, Resend.** To deliver it, Resend is given your address and the email itself, which contains the code and nothing else about you: no page, no comment, no name. Resend keeps both for 30 days under its own policy, not Blob's. The code stops working after 10 minutes, or as soon as it is used or replaced.
+- Blob's server does not keep your address. It keeps a scramble of it, so it recognises you next time, and for about an hour a scramble of the code. To limit how many codes can be requested from one place, it also keeps a scramble of the internet address the request came from, for two hours. None of these can be turned back into the original.
+- One honest limit: because the same address always scrambles the same way, someone who already knows your address and had the server's database and its key could check whether that address has an account.
+- On this device, the address and the request are held in the browser's memory until you finish signing in, so that you can close Blob to read the email and carry on. They are not written to disk and are gone when the browser closes. The digits you type are sent to the server and are not stored anywhere on the device.
+- An account made this way is called "Blob user" until you choose a name. Blob never makes a name out of your address. It is a separate Blob account from one made with Google, even with the same address.
+
 Signing out removes those from this device and ends the session on the server. Your comments stay where they are. Deleting the server's record of your account from inside Blob is not built yet; until it is, write to the address in the README and it will be deleted by hand.
 
 This is not an account backup. Everything is deleted if you remove Blob or clear its data. Deleting a conversation in Blob removes it, its replies and its draft.

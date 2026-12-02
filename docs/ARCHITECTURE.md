@@ -41,6 +41,7 @@ Everything is in extension-owned `chrome.storage.local`, under these keys:
 | `blob:settings` | Welcome screen dismissal, Blob position and drawer appearance (Light, Dark or System). |
 | `blob:sites` | Websites with lasting access, mirrored from Chrome. |
 | `blob:account` | Only when signed in: the display name and when the sign-in ends. |
+| `blob:pending-email` | Not in saved storage at all: in `chrome.storage.session` (the browser's memory), while an emailed sign-in code is waiting to be typed. The request and the address; never the digits. |
 | `blob:session` | Only when signed in: the session's secret. Read by the background alone; the page's copy of Blob reads every key above and never this one. |
 
 - **Versioned.** `blob:data` carries schema version 3. Version 2 added reactions. Version 3 adds appearance to the separate settings record, with Light as the default for existing installs. `migrate()` upgrades older data step by step. Data written by a *newer* Blob is never overwritten: the store refuses and the UI explains.
@@ -114,6 +115,16 @@ Milestone 2, step 2. Optional; a guest's comments are untouched by it, and signi
 - **Which server.** `WXT_API_URL`, read at build time (see `.env.example`). With none, signing in reports itself unavailable, the buttons are shown switched off, and no request is made.
 - **Failure.** Closing Google's window is not an error. Anything else is "Couldn’t sign in. Try again." and the person stays a guest. A sign-in past its expiry is dropped quietly the next time anything asks.
 - **Signing out** forgets the session on the device first, then tells the server. If the server cannot be reached the device is still signed out.
+
+### By emailed code
+
+For people without a Google account, in the popup only.
+
+- **The screens** are `entrypoints/popup/auth/EmailAuth.tsx`. `Popup.tsx` gives them an `EmailService` whose three calls are requests to the background: `auth/email-request`, `auth/email-resend` and `auth/email-verify`. The handler refuses all three from anywhere but the popup, so the copy of Blob inside a web page can neither send emails nor learn an address.
+- **The background** (`lib/account.ts`) passes them to the sharing server. On an accepted code it saves the session exactly as Google sign-in does and answers the popup with the outcome alone; the popup then asks who is signed in rather than assuming.
+- **What is remembered while waiting**: the request (its id, the masked address, the two deadlines, whether it is locked) and the address, in `chrome.storage.session`. That is the browser's memory: it outlives the popup and the background being stopped, is never written to disk, cannot be read from web pages, and is emptied when the browser closes. `account/status` hands it to the popup, and only to the popup, so reopening carries on where it left off.
+- **The digits** go from the popup through the background to the server. They are not stored on the device and not logged anywhere.
+- **Retries.** The popup names each try. If the connection drops it sends the same name again and the server answers as it did the first time.
 
 ## Sharing server
 

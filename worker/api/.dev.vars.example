@@ -1,0 +1,14 @@
+# Settings for running the sharing server on your own machine with
+# `npx wrangler dev --env test`. Copy this file to .dev.vars (which Git ignores).
+# Nothing here is a real secret: these values only ever work on this machine.
+
+# What sign-in identities are scrambled with. Any text will do locally.
+FINGERPRINT_KEY=local-only-not-a-secret
+
+# Email sign-in needs a sending key to be present. This one is not real, and is
+# never sent to Resend, because of the next line.
+RESEND_API_KEY=re_local_not_a_real_key
+
+# Hand emails to the local mail stand-in (npm run test:email) instead of Resend.
+# The server ignores this unless it is reached at localhost or 127.0.0.1.
+MAIL_STAND_IN_URL=http://127.0.0.1:8789/emails

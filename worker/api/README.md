@@ -13,6 +13,8 @@ Everything is JSON under `/api/v1`. Someone signed in sends their session secret
 | `GET /health` | Says it is up. Touches no data. | Anyone |
 | `GET /me`, `PATCH /me`, `DELETE /me` | Your display name; change it; delete your account and everything of yours on the server | Signed in |
 | `POST /sign-in/google` | Signs in with a note from Google (`{ idToken, nonce }`) and returns a session secret, the account's name and when the session ends | Anyone Google vouches for |
+| `POST /sign-in/email/request` | Emails a six-digit sign-in code to an address (`{ email, previousId? }`) and returns what the code screen needs: an id for the request, the masked address, when the code expires and when another may be asked for | Anyone |
+| `POST /sign-in/email/verify` | Checks a code (`{ challengeId, code, attemptId }`). Answers `accepted` (with a session), `incorrect`, `expired` or `locked` | Anyone holding the request's id |
 | `POST /sign-out` | Ends this session | Signed in |
 | `POST /shares` | Shares a conversation and returns its link | Signed in |
 | `GET /shares` | What you are sharing now | Signed in |
@@ -33,6 +35,43 @@ Not here yet: the web page for recipients (step 4), Save to History (step 6) and
 - It has not expired, and it carries the one-time value (`nonce`) the extension made for this sign-in.
 
 Then Google's account number is scrambled with `FINGERPRINT_KEY` and looked up; the first time, an account is made with the name Google gave. The note itself is not stored. Without `GOOGLE_CLIENT_ID` the request does not exist (404). Without `FINGERPRINT_KEY` it refuses everyone, rather than scramble real identities with a stand-in key.
+
+## Signing in with an emailed code
+
+For people without a Google account. [src/mail.ts](src/mail.ts) sends the email through [Resend](https://resend.com); the rules are in [src/store.ts](src/store.ts), each decided and recorded in one indivisible step.
+
+- **The email** is the approved one in [docs/email/](../../docs/email/README.md): its subject, its HTML and its plain text, with the code filled in as six characters so a leading zero survives. The server's copy is in `src/email-template.ts`; a test fails if the two ever differ.
+- **A code** lasts 10 minutes and is retired by the fifth wrong try. One code a minute for an address. A new code that is sent successfully retires the one before it; if the email cannot be sent, nothing changes and the earlier code keeps the time and tries it had left. A code for one address can never sign in another.
+- **A try is named by the browser** (`attemptId`). Asking again with the same name, after a lost connection, gets the answer decided the first time and is counted once. For an accepted try that means a session is issued again, and the earlier one, which nobody received, is ended; this is honoured until two minutes past the code's deadline.
+- **Never "sent" when it was not.** If Resend refuses or cannot be reached the answer is `502 mail-failed`, the half-made code is removed, and the try does not count against the address.
+- **Two caps beyond the agreed rules**, so that nobody's inbox can be flooded through Blob and one place cannot use up the day's emails for everyone: 10 codes a day for an address, and 20 an hour from one internet address.
+- **What is stored**: a keyed scramble of the address, a keyed scramble of the code tied to that one request, and a keyed scramble of the internet address in a counter. None can be read back. Code rows are deleted an hour after their deadline, the counter after two hours.
+- **The account** made on first sign-in is named "Blob user", never anything taken from the address. An address and a Google account are separate Blob accounts even if they belong to the same person.
+
+Settings:
+
+| Name | Where | What |
+| --- | --- | --- |
+| `OTP_FROM` | `wrangler.jsonc` (not secret) | Who the email is from: `Blob <no-reply@auth.davidokunlola.com>`. The domain must be verified in Resend. |
+| `RESEND_API_KEY` | A secret: `npx wrangler secret put RESEND_API_KEY --env test` | Resend's sending key. Read only inside the Worker, in `src/index.ts`, and never logged. `npm run check:worker` fails if it is written in the configuration. |
+| `MAIL_STAND_IN_URL` | `.dev.vars` on a developer's machine only | Hands emails to a local stand-in instead of Resend. The server ignores it unless it was reached at localhost. |
+
+Without `RESEND_API_KEY` or `OTP_FROM` the two requests do not exist (404) and the extension reports that it could not send a code.
+
+Resend's free plan, read on 1 December 2026: 3,000 emails a month, 100 a day (counted by the UTC day), and it keeps each email, content included, for 30 days. When a limit is reached Resend answers 429 and Blob reports a failed send. Resend rejects requests with no `User-Agent`, which a Worker does not send by itself, so `src/mail.ts` sets one.
+
+To try it on your own machine, with no real email:
+
+```bash
+cd worker/api
+cp .dev.vars.example .dev.vars
+npx wrangler d1 migrations apply blob-test --local --env test
+npx wrangler dev --env test --port 8787
+# in another terminal, from the repository root:
+npm run test:email -- --url http://127.0.0.1:8787
+```
+
+`npm run test:email` is the mail stand-in and the test in one: it receives the emails the local server sends, reads the code from each, and walks through asking, entering, retrying, locking out, a failed delivery and a corrected address.
 
 ## The rules, and where they live
 
@@ -108,6 +147,14 @@ npx wrangler deploy --env test
 ```
 
 Then the walk-through and the load test above. Wrangler warns that `PUBLIC_ORIGIN` is not copied to the test copy; that is intended, so the test copy makes links at its own address.
+
+For email sign-in the test copy also needs the second migration and Resend's key. In this order:
+
+```bash
+npx wrangler d1 migrations apply blob-test --remote --env test   # adds the two tables for emailed codes
+npx wrangler secret put RESEND_API_KEY --env test                # paste the key when asked; it is not shown or stored here
+npx wrangler deploy --env test
+```
 
 The test copy has a `FINGERPRINT_KEY`, made at random on 28 November 2026 and sent straight to Cloudflare; nobody has seen it and it is written nowhere. Replacing it would make the test copy forget who everyone is, which for a test copy is harmless. The real service needs its own before anyone can sign in:
 

@@ -6,7 +6,16 @@ Milestone 1 implements local guest comments. On 28 November 2026 the maintainer 
 
 Milestone 2 (shared threads) is in progress on the branch `milestone-2-shared-threads`. Step 1 is built: the sharing server in `worker/api/`, its access rules, and the 150-person load test, which passed against a test copy on Cloudflare on 28 November 2026. Step 2 is built too: signing in and out with Google, in the popup and the drawer. It has passed its automated tests with stand-ins for Google and has **not yet been tried with a real Google account**; that needs one address added to the Google client (see "Milestone 2, step 2" below). The real service is not deployed. A copy of Blob built without a sharing server's address, which is every copy except the maintainer's own, behaves exactly as before with signing in shown switched off.
 
+**Signing in by emailed code works on the test copy (2 December 2026).** The popup's email screens are connected to the background and the sharing server. The test copy was migrated and deployed, the maintainer set Resend's key, and the maintainer then received a real code by email and signed in with it. The real service is still not deployed. See "Milestone 2, step 7" below for what ran.
+
 ## Approved design review
+
+**1 December — authentication screens, frontend handoff to Claude.** In a configured extension, **Sign in** on the popup welcome or **Login** in its footer opens the method chooser. **Continue with Google** uses the existing background sign-in. Email entry and sending are disabled in the shipped popup until an email service is connected. The drawer retains direct Google sign-in. [Approved authentication section](https://www.figma.com/design/Fcy1Fpb2zNZALUhRbNjkUC/Blob?node-id=399-5176)
+
+- **Visual QA.** Run `npm run preview:auth` and open [the local preview](http://127.0.0.1:43118/). Choose a starting screen and request outcome. Use a sample address and any six digits. The preview exercises validation, sending, changing the address, six-digit auto-verification including paste, retry, resend cooldowns, expiry, both attempt-limit states and the signed-in popup. Its in-memory service is under `tests/visual/auth/` and is excluded from the extension. The character picker remains deferred.
+- **Endpoint integration.** The service contract is `EmailService` in `entrypoints/popup/auth/EmailAuth.tsx`. Connect it in `entrypoints/popup/Popup.tsx` through validated background messages. A successful send or resend returns a challenge ID, masked address, expiry and next resend time in epoch milliseconds. A failed replacement leaves the previous challenge valid. Verification returns accepted, incorrect, expired or locked. An interrupted verification retries with the same attempt ID. Claude owns code delivery, server-side limits, idempotency and session creation.
+- **Reopening the popup.** Have the background supply the active challenge through `resume` and the editable address through `initialEmail` where available. The UI starts with an empty code and uses the original deadlines. After email verification succeeds, refresh the actual account and onboarding state before showing the signed-in popup. Keep typed digits out of persistent storage.
+- **Verified locally.** `npm run check` passed with 166 unit tests. `npm run test:auth-ui` passed all three Chromium flows against the visual preview. `npm run test:e2e:harness -- --grep "signing in:" --timeout 180000` passed all five existing sign-in flows with stand-ins. Visually inspected the 450 × 500 chooser and code-entry screen. Live email delivery and cross-popup challenge restoration await the background and server integration.
 
 **1 December — icon tooltips.** Hovering over History or reaching it with the keyboard shows **Your history** to the left of the icon. The drawer rail, avatar and icon-only close and reply controls use the same themed label. Opening the avatar menu hides its tooltip. The comment card also labels its close, send and add-reaction icons. The decorative mascot has no action. [Figma History tooltip](https://www.figma.com/design/Fcy1Fpb2zNZALUhRbNjkUC/Blob?node-id=136-2618)
 
@@ -119,7 +128,7 @@ Built 28 November 2026. The four decisions behind it are in [MILESTONE-2.md](MIL
 
 What exists:
 
-- **Continue with Google** on the welcome screen of the popup and of the drawer, in place of the switched-off "Sign in". **Login** in the popup's footer and **Sign in with Google** in the drawer's profile menu do the same for someone already using Blob as a guest.
+- The popup welcome and footer open the sign-in chooser. The drawer welcome and profile menu open Google directly. A guest-only build keeps sign-in switched off.
 - Signed in: the popup shows the name and its initials where "Guest" was, and **Sign out** where "Login" was. The drawer's profile shows the initials, the name, and "Signed in · comments stay on this device", with **Sign out** in its menu.
 - Signing in uploads nothing. Comments stay on the device, signed in or not, until sharing is built.
 - A fixed extension ID, `afckmoackeidmenkdkpegmhfjcbnkdac`, and one new permission, `identity`. Chrome shows no install warning for it.
@@ -154,6 +163,53 @@ Known gaps, on purpose:
 - Comments still show the guest "G" beside them when signed in, because they are still local guest comments.
 - Changing the display name, the Google photo and deleting the account are step 6. Until then PRIVACY.md says to write to the project to have a server account deleted.
 - A build for the Chrome Web Store must leave the manifest `key` out. Nothing does that yet, because publishing is not in scope.
+
+## Milestone 2, step 7: signing in by emailed code (popup)
+
+Built 1 December 2026, from the maintainer's brief and the frontend handoff above. The decisions and the choices made while building are in [MILESTONE-2.md](MILESTONE-2.md), "Sign-in code: as built".
+
+What exists:
+
+- **Server** (`worker/api`): `POST /sign-in/email/request` and `POST /sign-in/email/verify`; a second migration, `0002_email_codes.sql`; the email sent through Resend from `OTP_FROM` using the approved template; the rules (10 minutes, five wrong tries, one a minute per address, replacement, failed sends changing nothing, a retried try answered once).
+- **Extension**: the `EmailService` contract in `EmailAuth.tsx` is connected in `Popup.tsx` through three checked background messages. The background starts the session; the popup is told only the outcome and then asks who is signed in and whether the welcome is answered. Reopening the popup restores the pending code with its original deadlines and an empty field.
+- The approved popup layout, copy, auto-verification on the sixth digit and paste handling are unchanged: `EmailAuth.tsx` and its styles were not edited. The drawer still offers Google only, and the Blob tab is as designed.
+- **Not built**: the recipients' web page half of step 7 (it waits for step 4), and asking an email account for its display name before a first share or reply (steps 3 and 4). Until then such an account shows as "Blob user".
+
+What ran, all on the development machine on 1 December 2026:
+
+| Check | Result |
+| --- | --- |
+| Server rules with a mail stand-in (`tests/unit/api-email.test.ts`, 47 tests) | Pass. Success; a code with leading zeros; delivery failure; resend; a changed address; the exact 10-minute deadline; lockout on the fifth wrong code, also when wrong codes arrive together; an interrupted check answered once, for both wrong and accepted tries; one request a minute, also when requests arrive together; the daily and hourly caps; nothing readable stored; the email matching `docs/email/` word for word; the request to Resend (address, key in the header only, User-Agent, idempotency key). |
+| Extension and server together, no browser (`tests/unit/email-flow.test.ts`, 23 tests) | Pass. The extension's real sign-in code talking to the server's real request handler, with the mail stand-in. Covers the same journeys plus: the popup reopening; the digits never stored and the address never on disk; guest comments untouched and unsent; the page's copy of Blob refused and told nothing. |
+| `npm run check` | Pass: 236 unit tests in 12 files, the build, the manifest check and the worker check (which now also fails if Resend's key or the stand-in address is written in the configuration). |
+| `npm run test:auth-ui` | Pass: all 3 flows of the visual preview. |
+| `npm run test:e2e:harness` | Pass: 45 passed, 1 skipped. Nine are new and drive the real popup: typing a code, pasting one, reopening, delivery failure and failed resend, a successful resend, a corrected address, a dropped connection and Retry, lockout and expiry across reopening, and switching to Google while a code is pending. Their server is a small imitation with a local inbox. |
+| `npm run test:e2e` (the real extension in Chromium) | Pass: 26 passed, 20 skipped, none failed, in 6.9 minutes. This is the first clean full real-extension run seen on this machine. The 20 skipped are the tests that need stand-ins, which includes every sign-in test: against the real extension, signing in is switched off in the test build on purpose. So this run shows the changes broke nothing in the real extension; it does not exercise email sign-in. |
+| On Cloudflare's own runtime and database engine, locally (`wrangler dev --env test`, both migrations applied to the local database) | `npm run test:email` passed all 26 steps, with this machine as the mail stand-in: the email's sender, subject, text and HTML; the request to the email service; one a minute; wrong, retried and accepted tries; lockout; a failed delivery; a corrected address. `npm run test:smoke` (41 steps) and the 150-person load test, fired all at once, still pass there. |
+
+Not verified, and what it takes:
+
+- **How the real email looks and how fast it comes.** It arrived and worked (see below), but nothing was written down about how long it took, whether it went to the inbox or to spam, how the template renders in the maintainer's mail app, or what the inbox preview reads.
+- **Journeys beyond the first one, with real email**: a resend, a corrected address, a wrong code, expiry and lockout have only been run with the mail stand-in.
+- **The real extension, by hand.** Chrome's own `chrome.storage.session` holding the pending request across a real popup closing and reopening is covered only by stand-ins.
+
+On the deployed test copy, 1 and 2 December 2026:
+
+| Check | Result |
+| --- | --- |
+| The sending domain's public records | Present: the signing key at `resend._domainkey.auth…`, and the bounce (MX) and sender-policy (SPF) records on `send.auth…`. No DMARC record, which is optional. Whether Resend's dashboard says Verified cannot be seen from here; a real email being delivered implies it does. |
+| Migration `0002_email_codes.sql` applied to `blob-test`, and the new version deployed (by Claude, at the maintainer's request) | Done. Both new tables exist; nothing left to apply. `npm run test:smoke` passed against the deployed copy before and after the key was set (41 steps). |
+| `RESEND_API_KEY` set on `blob-api-test` (by the maintainer) | Present, by name. Before it, a code request answered "not found"; after it, a deliberately invalid address is refused as "invalid" and a made-up code answers "expired". Neither check sends an email. |
+| **A real code, received and entered by the maintainer in Chrome** | **Reported working, 2 December 2026.** The test database agrees as far as counts can: one email identity, one code issued and used, no wrong tries, no code left waiting, one live session, and still no shared conversations or comments. |
+
+One thing this settles from step 2: the Google session that was live on 28 November is gone and one session remains, so signing out does reach the server.
+
+The steps the maintainer followed, kept for the next deploy:
+
+1. In Resend: confirm `auth.davidokunlola.com` shows as verified, and create an API key with sending access only.
+2. In `worker/api`: `npx wrangler d1 migrations apply blob-test --remote --env test`, then `npx wrangler secret put RESEND_API_KEY --env test` (paste the key when asked), then `npx wrangler deploy --env test`.
+3. From the repository: `npm run test:smoke -- --url <the test copy's address>`, to see the rest still works.
+4. `npm run build`, reload Blob at `chrome://extensions`, sign out if signed in, open the popup, choose **Login**, enter an address, **Email me a code**, and type the code that arrives. Record here what happened.
 
 ## What was verified, and how
 
@@ -259,6 +315,7 @@ Milestone 1 is accepted by the maintainer. Close it out, then begin Milestone 2.
      1. The maintainer adds `https://afckmoackeidmenkdkpegmhfjcbnkdac.chromiumapp.org/` to the Google client's Authorised redirect URIs.
      2. Reload `.output/chrome-mv3` in `chrome://extensions` (its ID should read `afckmoackeidmenkdkpegmhfjcbnkdac`), sign in with a Google account on the test list, close and reopen the popup, sign out. Record what happened here.
      3. A design review of the signed-in popup and profile menu against Figma.
+   - **Signing in by emailed code** (the popup half of step 7) is built too. To finish it, the maintainer follows the four steps under "Milestone 2, step 7" above and records the result of a real email.
    - **Then step 3: share a comment**, choose its expiry, copy the link and stop sharing. This is the first step in which a comment leaves the device.
    - After any change to the server: `npm run check`, redeploy the test copy, `npm run test:smoke` against it, then the load test with `--real-time --judge-time`. Commands are in [worker/api/README.md](../worker/api/README.md).
 

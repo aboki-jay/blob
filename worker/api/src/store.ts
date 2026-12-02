@@ -33,7 +33,21 @@ export const RULES = {
   repliesPerDay: 1000,
   sharesPerDay: 30,
   signInsPerHour: 20,
+  /** An emailed sign-in code works for this long. */
+  emailCodeMs: 10 * MINUTE,
+  /** Wrong codes allowed before the code is retired. The fifth retires it. */
+  emailWrongTries: 5,
+  /** One code per address in this time. */
+  emailRequestGapMs: MINUTE,
+  /** So that nobody's inbox can be flooded through Blob, and one place cannot use up the day's emails for everyone. */
+  emailCodesPerAddressPerDay: 10,
+  emailCodesPerPlacePerHour: 20,
+  /** A try that was accepted can be asked about again, after a lost connection, until this long past the code's deadline. */
+  emailRetryGraceMs: 2 * MINUTE,
 } as const;
+
+/** What happened to one try at an emailed code. */
+export type CodeOutcome = 'accepted' | 'incorrect' | 'expired' | 'locked';
 
 export type Failure = 'gone' | 'forbidden' | 'invalid' | 'too-many' | 'full';
 
@@ -101,6 +115,9 @@ const alive = (table: string, nowParam: string) => `(${table}.expires_at IS NULL
  * deployed test copy, so the test database now refuses LIKE altogether.
  */
 const keysOf = (column: string, prefix: string) => `(${column} >= ${prefix} || ':' AND ${column} < ${prefix} || ';')`;
+
+/** Counts the codes sent to one address in a day. It starts "i:<fingerprint>:", so it goes when the account does. */
+const emailDayKey = (fingerprint: string, now: number) => `i:${fingerprint}:otpd:${Math.floor(now / DAY)}`;
 
 /** How far a counter has got. A missing row means zero. */
 const counted = (keyParam: string) => `(SELECT COALESCE(SUM(count), 0) FROM counters WHERE key = ${keyParam})`;
@@ -171,6 +188,8 @@ export class ApiStore {
    */
   async deleteAccount(accountId: string): Promise<void> {
     await this.db.batch([
+      // Any sign-in code still waiting for one of their addresses.
+      this.db.prepare('DELETE FROM email_challenges WHERE fingerprint IN (SELECT fingerprint FROM identities WHERE account_id = ?1)').bind(accountId),
       this.db
         .prepare(
           `DELETE FROM counters WHERE ${keysOf('key', "'a:' || ?1")}
@@ -178,6 +197,131 @@ export class ApiStore {
         )
         .bind(accountId),
       this.db.prepare('DELETE FROM accounts WHERE id = ?1').bind(accountId),
+    ]);
+  }
+
+  /* ---------- Signing in with an emailed code ---------- */
+
+  /**
+   * Makes room for a new code, if the limits allow one: at most one a minute
+   * for an address, and daily and hourly caps. The code does not work yet; it
+   * is switched on by `activateEmailCode` once the email has really gone out.
+   */
+  async claimEmailCode(input: { id: string; fingerprint: string; codeHash: string; placeKey: string; now: number }): Promise<{ expiresAt: number; resendAt: number } | 'too-many'> {
+    const { id, fingerprint, codeHash, placeKey, now } = input;
+    const expiresAt = now + RULES.emailCodeMs;
+    const dayKey = emailDayKey(fingerprint, now);
+    const bump = (key: string, until: number) =>
+      this.db
+        .prepare(
+          'INSERT INTO counters (key, count, expires_at) SELECT ?1, 1, ?2 WHERE EXISTS (SELECT 1 FROM email_challenges WHERE id = ?3) ON CONFLICT(key) DO UPDATE SET count = count + 1',
+        )
+        .bind(key, until, id);
+    const results = await this.db.batch<{ id: string }>([
+      this.db
+        .prepare(
+          `INSERT INTO email_challenges (id, fingerprint, code_hash, state, wrong, created_at, expires_at)
+           SELECT ?1, ?2, ?3, 'sending', 0, ?4, ?5
+           WHERE NOT EXISTS (SELECT 1 FROM email_challenges WHERE fingerprint = ?2 AND created_at > ?6)
+             AND ${counted('?7')} < ?8
+             AND ${counted('?9')} < ?10`,
+        )
+        .bind(id, fingerprint, codeHash, now, expiresAt, now - RULES.emailRequestGapMs, dayKey, RULES.emailCodesPerAddressPerDay, placeKey, RULES.emailCodesPerPlacePerHour),
+      bump(dayKey, now + 2 * DAY),
+      bump(placeKey, now + 2 * HOUR),
+      this.db.prepare('SELECT id FROM email_challenges WHERE id = ?1').bind(id),
+    ]);
+    return results[3]?.results.length ? { expiresAt, resendAt: now + RULES.emailRequestGapMs } : 'too-many';
+  }
+
+  /**
+   * The email could not be sent: forget the code that was made for it, and do
+   * not count the try against the address. Any earlier code is untouched, with
+   * the time and tries it had left.
+   */
+  async discardEmailCode(id: string, fingerprint: string, now: number): Promise<void> {
+    await this.db.batch([
+      this.db.prepare("DELETE FROM email_challenges WHERE id = ?1 AND state = 'sending'").bind(id),
+      this.db.prepare('UPDATE counters SET count = count - 1 WHERE key = ?1 AND count > 0').bind(emailDayKey(fingerprint, now)),
+    ]);
+  }
+
+  /**
+   * The email went out: this is now the code to use. Any earlier code for the
+   * same address stops working, and so does the code this one replaces when
+   * someone corrected their address (`previousId`).
+   */
+  async activateEmailCode(id: string, fingerprint: string, previousId: string | null): Promise<boolean> {
+    const results = await this.db.batch([
+      this.db
+        .prepare("UPDATE email_challenges SET state = 'retired' WHERE state = 'active' AND id != ?1 AND (fingerprint = ?2 OR id = ?3)")
+        .bind(id, fingerprint, previousId ?? ''),
+      this.db.prepare("UPDATE email_challenges SET state = 'active' WHERE id = ?1 AND state = 'sending'").bind(id),
+    ]);
+    return (results[1]?.meta.changes ?? 0) > 0;
+  }
+
+  /**
+   * One try at a code, decided and recorded in a single step. Asking again
+   * with the same `attemptId` returns what was decided the first time and
+   * changes nothing, so a retry after a lost connection is counted once.
+   * Returns null when there is no such code.
+   */
+  async tryEmailCode(input: { id: string; attemptId: string; codeHash: string; run: string; now: number }): Promise<{
+    outcome: CodeOutcome;
+    /** True if this call is the one that decided it; false if it was decided by an earlier call. */
+    mine: boolean;
+    fingerprint: string;
+    expiresAt: number;
+    sessionHash: string | null;
+  } | null> {
+    const { id, attemptId, codeHash, run, now } = input;
+    const recordedByThisCall = "EXISTS (SELECT 1 FROM email_attempts a WHERE a.challenge_id = ?1 AND a.attempt_id = ?2 AND a.run = ?3 AND a.outcome";
+    const results = await this.db.batch<{ outcome: CodeOutcome; run: string; session_hash: string | null; fingerprint: string; expires_at: number }>([
+      this.db
+        .prepare(
+          `INSERT INTO email_attempts (challenge_id, attempt_id, run, outcome, created_at)
+           SELECT c.id, ?2, ?3,
+             CASE
+               WHEN c.expires_at <= ?4 THEN 'expired'
+               WHEN c.state != 'active' THEN 'expired'
+               WHEN c.wrong >= ?5 THEN 'locked'
+               WHEN c.code_hash = ?6 THEN 'accepted'
+               WHEN c.wrong + 1 >= ?5 THEN 'locked'
+               ELSE 'incorrect'
+             END,
+             ?4
+           FROM email_challenges c WHERE c.id = ?1
+           ON CONFLICT(challenge_id, attempt_id) DO NOTHING`,
+        )
+        .bind(id, attemptId, run, now, RULES.emailWrongTries, codeHash),
+      // A wrong code uses up one of the five tries, once.
+      this.db
+        .prepare(`UPDATE email_challenges SET wrong = wrong + 1 WHERE id = ?1 AND state = 'active' AND expires_at > ?4 AND wrong < ?5 AND ${recordedByThisCall} IN ('incorrect', 'locked'))`)
+        .bind(id, attemptId, run, now, RULES.emailWrongTries),
+      // The right code can be used once.
+      this.db.prepare(`UPDATE email_challenges SET state = 'used' WHERE id = ?1 AND state = 'active' AND ${recordedByThisCall} = 'accepted')`).bind(id, attemptId, run),
+      this.db
+        .prepare(
+          `SELECT a.outcome, a.run, a.session_hash, c.fingerprint, c.expires_at
+           FROM email_attempts a JOIN email_challenges c ON c.id = a.challenge_id
+           WHERE a.challenge_id = ?1 AND a.attempt_id = ?2`,
+        )
+        .bind(id, attemptId),
+    ]);
+    const row = results[3]?.results[0];
+    return row ? { outcome: row.outcome, mine: row.run === run, fingerprint: row.fingerprint, expiresAt: row.expires_at, sessionHash: row.session_hash } : null;
+  }
+
+  /**
+   * Notes which session an accepted try led to. If the same try was answered
+   * before (its answer was lost on the way back), the earlier session, which
+   * nobody received, is ended.
+   */
+  async recordCodeSession(id: string, attemptId: string, sessionHash: string, earlierHash: string | null): Promise<void> {
+    await this.db.batch([
+      this.db.prepare('DELETE FROM sessions WHERE token_hash = ?1').bind(earlierHash ?? ''),
+      this.db.prepare('UPDATE email_attempts SET session_hash = ?3 WHERE challenge_id = ?1 AND attempt_id = ?2').bind(id, attemptId, sessionHash),
     ]);
   }
 
@@ -402,6 +546,8 @@ export class ApiStore {
       this.db.prepare('DELETE FROM shares WHERE expires_at IS NOT NULL AND expires_at <= ?1').bind(now),
       this.db.prepare('DELETE FROM sessions WHERE expires_at <= ?1').bind(now),
       this.db.prepare('DELETE FROM counters WHERE expires_at <= ?1').bind(now),
+      // Emailed codes an hour past their deadline, with the tries made at them.
+      this.db.prepare('DELETE FROM email_challenges WHERE expires_at <= ?1').bind(now - HOUR),
     ]);
     return { shares: shares?.meta.changes ?? 0, sessions: sessions?.meta.changes ?? 0, counters: counters?.meta.changes ?? 0 };
   }

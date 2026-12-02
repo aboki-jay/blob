@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import laugh from '@/assets/icons/laugh.svg?raw';
+import googleMark from '@/assets/icons/google-g.png?inline';
 import { newId } from '@/lib/messages';
 import { hostLabel, type PageInfo } from '@/lib/page';
 import type { BlobData, Drafts, Thread } from '@/lib/types';
@@ -32,18 +33,21 @@ export function Welcome({ onContinue, account }: { onContinue: () => void; accou
         <div className="stack gap8">
           <h1 className="welcome__title">Leave a thought right where it belongs.</h1>
           <p className="t12 muted">
-            Add comments to the websites you visit. Start as a guest to save your comments on this device.
+            {account.available
+              ? 'You can use your existing email address to create a Google Account, or continue as a guest.'
+              : 'Add comments to the websites you visit. Start as a guest to save your comments on this device.'}
           </p>
         </div>
         <div className="stack gap12" style={{ width: 'min(268px, 100%)' }}>
           {account.available ? (
-            <Button block disabled={account.busy} onClick={() => void account.signIn()}>
+            <Button variant="outline" block disabled={account.busy} onClick={() => void account.signIn()}>
+              <img src={googleMark} width="18" height="18" alt="" />
               Continue with Google
             </Button>
           ) : (
             <Button block disabled title="Accounts are unavailable in the local guest version">Sign in</Button>
           )}
-          <Button variant="soft" block onClick={onContinue}>
+          <Button variant="soft" block disabled={account.busy} onClick={onContinue}>
             Continue as a Guest
           </Button>
           {account.failed && (

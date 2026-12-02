@@ -11,15 +11,18 @@
  * what makes it safe to accept requests from any origin (the extension has no
  * fixed one).
  *
- * Signing in is by Google (google.ts checks Google's signed note). Not here
- * yet: the emailed code, and the web page for recipients.
+ * Signing in is by Google (google.ts checks Google's signed note) or by a
+ * six-digit code sent by email (mail.ts sends it; the rules for it are in
+ * store.ts). Not here yet: the web page for recipients.
  */
 
-import { fingerprint } from './crypto';
+import { fingerprint, randomToken, sha256 } from './crypto';
 import type { Db } from './db';
 import { GoogleKeys, verifyGoogleToken } from './google';
+import { RESEND_ENDPOINT, makeCode, resendSender, signInEmail, type MailSender } from './mail';
 import { ApiStore, RULES, type Account, type Failure, type SharedConversation } from './store';
-import { cleanName, isToken, parseNewShare, parseReply } from './validate';
+import { cleanName, isChallengeId, isCode, isToken, maskEmail, parseEmail, parseNewShare, parseReply } from './validate';
+import { isId } from '../../../lib/input';
 
 export interface Env {
   DB: Db;
@@ -31,12 +34,26 @@ export interface Env {
   PUBLIC_ORIGIN?: string;
   /** Blob's "Sign in with Google" client id. Public. Without it there is no Google sign-in. */
   GOOGLE_CLIENT_ID?: string;
+  /** The key for sending email through Resend. A secret, never in the repository. Read in this file only. */
+  RESEND_API_KEY?: string;
+  /** Who sign-in emails come from, e.g. "Blob <no-reply@auth.davidokunlola.com>". Not a secret. */
+  OTP_FROM?: string;
+  /**
+   * For trying the server on a developer's own machine: where to hand emails
+   * instead of Resend. Ignored unless the request arrived at localhost, so it
+   * can do nothing on a deployed copy. See `mailSender`.
+   */
+  MAIL_STAND_IN_URL?: string;
 }
 
 export interface Deps {
   now(): number;
   /** Google's public keys. Tests supply their own. */
   googleKeys?: GoogleKeys;
+  /** Sends an email. Tests supply a stand-in that keeps what it is given. */
+  sendEmail?: MailSender;
+  /** Makes a six-digit code. Tests supply known ones. */
+  makeCode?: () => string;
 }
 
 /** Remembered for as long as Cloudflare keeps this copy of the server running. */
@@ -66,6 +83,8 @@ const STATUS: Record<string, number> = {
   invalid: 400,
   full: 409,
   'too-many': 429,
+  /** The sign-in email could not be handed to the email service. */
+  'mail-failed': 502,
   busy: 503,
 };
 
@@ -108,6 +127,19 @@ export function testSignInAllowed(env: Env, url: URL): boolean {
   if (env.TEST_SIGN_IN !== 'on') return false;
   if (PRODUCTION_HOSTS.includes(url.hostname)) return false;
   return url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname.startsWith('blob-api-test.');
+}
+
+const isLocal = (url: URL) => url.hostname === 'localhost' || url.hostname === '127.0.0.1';
+
+/**
+ * How this request's emails are sent: through Resend, with the secret key.
+ * The one exception is a developer's own machine, where a stand-in address may
+ * be named so the whole journey can be tried without sending real email.
+ */
+function mailSender(env: Env, url: URL, deps: Deps): MailSender {
+  if (deps.sendEmail) return deps.sendEmail;
+  const endpoint = env.MAIL_STAND_IN_URL && isLocal(url) ? env.MAIL_STAND_IN_URL : RESEND_ENDPOINT;
+  return resendSender(env.RESEND_API_KEY ?? '', endpoint);
 }
 
 /** What a signed-in reader is shown. Account ids stay on the server; names and "is this you" are enough. */
@@ -185,6 +217,55 @@ export async function handle(request: Request, env: Env, deps: Deps = { now: Dat
       const identity = { fingerprint: await fingerprint(env.FINGERPRINT_KEY, 'google', who.subject), kind: 'google', name: cleanName(who.name) ?? 'Blob user' };
       const session = unless(await store.signIn(identity, now));
       return ok({ token: session.token, account: { name: session.account.name }, expiresAt: now + RULES.sessionMs });
+    }
+
+    if (path.length === 3 && path[0] === 'sign-in' && path[1] === 'email' && (path[2] === 'request' || path[2] === 'verify')) {
+      // Without a sending key and a sender, there is no email sign-in at all.
+      if (!env.RESEND_API_KEY || !env.OTP_FROM) return refuse('not-found');
+      if (method !== 'POST') return refuse('method-not-allowed');
+      if (!env.FINGERPRINT_KEY) {
+        console.error('blob api: FINGERPRINT_KEY is not set, so nobody can sign in');
+        return refuse('busy');
+      }
+      const key = env.FINGERPRINT_KEY;
+      const body = (await readJson(request, MAX_BODY.other)) as Record<string, unknown> | null;
+
+      if (path[2] === 'request') {
+        const email = parseEmail(body?.email);
+        const previousId = body?.previousId;
+        if (!email || (previousId !== undefined && previousId !== null && !isChallengeId(previousId))) return refuse('invalid');
+        const id = randomToken(24);
+        const code = (deps.makeCode ?? makeCode)();
+        const who = await fingerprint(key, 'email', email.key);
+        // Where the request came from, scrambled and kept for two hours, only to cap how many codes one place can ask for.
+        const place = await fingerprint(key, 'place', request.headers.get('cf-connecting-ip') ?? 'unknown');
+        const claimed = unless(
+          await store.claimEmailCode({ id, fingerprint: who, codeHash: await fingerprint(key, 'code', `${id}:${code}`), placeKey: `p:${place}:${Math.floor(now / 3_600_000)}`, now }),
+        );
+        try {
+          await mailSender(env, url, deps)({ from: env.OTP_FROM, to: email.address, ...signInEmail(code), idempotencyKey: `blob-code-${id}` });
+        } catch (error) {
+          // Never say a code was sent when it was not. Whatever code they had before still works.
+          await store.discardEmailCode(id, who, now);
+          console.error('blob api: sign-in email not sent:', error instanceof Error ? error.message.slice(0, 40) : 'unknown');
+          return refuse('mail-failed');
+        }
+        if (!(await store.activateEmailCode(id, who, typeof previousId === 'string' ? previousId : null))) return refuse('busy');
+        return ok({ challenge: { id, maskedEmail: maskEmail(email.address), expiresAt: claimed.expiresAt, resendAt: claimed.resendAt } });
+      }
+
+      const { challengeId, code, attemptId } = body ?? {};
+      if (!isChallengeId(challengeId) || !isCode(code) || !isId(attemptId)) return refuse('invalid');
+      const tried = await store.tryEmailCode({ id: challengeId, attemptId, codeHash: await fingerprint(key, 'code', `${challengeId}:${code}`), run: randomToken(12), now });
+      // A code that was never issued looks like one that has run out.
+      if (!tried) return ok({ result: 'expired' });
+      if (tried.outcome !== 'accepted') return ok({ result: tried.outcome });
+      // Accepted earlier, and asked about again: the answer was lost on the way back. Honour it for a short while.
+      if (!tried.mine && now >= tried.expiresAt + RULES.emailRetryGraceMs) return ok({ result: 'expired' });
+      // The name is a plain one, never made from the address. They choose their own before first sharing or replying.
+      const session = unless(await store.signIn({ fingerprint: tried.fingerprint, kind: 'email', name: 'Blob user' }, now));
+      await store.recordCodeSession(challengeId, attemptId, await sha256(session.token), tried.sessionHash);
+      return ok({ result: 'accepted', token: session.token, account: { name: session.account.name }, expiresAt: now + RULES.sessionMs });
     }
 
     // Everything below needs someone signed in.

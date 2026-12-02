@@ -2,9 +2,10 @@ import avatarBody from '@/assets/icons/avatar-body.svg?raw';
 import avatarHead from '@/assets/icons/avatar-head.svg?raw';
 import check from '@/assets/icons/check.svg?raw';
 import externalLink from '@/assets/icons/external-link.svg?raw';
+import { EmailAuth, type Challenge, type EmailService, type GoogleResult, type VerifyResult } from './auth/EmailAuth';
 import logInIcon from '@/assets/icons/log-in.svg?raw';
 import warningArt from '@/assets/icons/warning.svg?raw';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import type { AccountStatus } from '@/lib/account';
 import type { Request, Response } from '@/lib/messages';
 import { cleanTitle, getPageInfo, hostLabel, originPattern, safeIconUrl, type PageInfo } from '@/lib/page';
@@ -35,9 +36,6 @@ type Status =
 
 type Note = { tone: 'info' | 'error'; text: string } | null;
 
-const SIGN_IN_FAILED = 'Couldn’t sign in. Try again.';
-/** How signing in ended, as far as the popup needs to say. */
-type SignInResult = 'signed-in' | 'cancelled' | 'failed';
 
 /** How many recent websites the popup lists: two rows of two. */
 const RECENT_LIMIT = 4;
@@ -113,27 +111,14 @@ function WelcomeArt() {
 function Welcome({
   onContinue,
   canSignIn,
-  signInFailed,
-  onSignIn,
+  onChooseSignIn,
 }: {
   onContinue: () => Promise<boolean>;
   canSignIn: boolean;
-  /** True when an attempt made before the popup was reopened did not work. */
-  signInFailed: boolean;
-  onSignIn: () => Promise<SignInResult>;
+  onChooseSignIn: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [signInError, setSignInError] = useState(signInFailed);
-
-  const signIn = async () => {
-    setBusy(true);
-    setFailed(false);
-    setSignInError(false);
-    const result = await onSignIn();
-    setBusy(false);
-    setSignInError(result === 'failed');
-  };
 
   const start = async () => {
     setBusy(true);
@@ -150,27 +135,19 @@ function Welcome({
           <div className="welcome__intro">
             <WelcomeArt />
             <h1>Leave a thought right where it belongs.</h1>
-            <p>Add comments to the websites you visit. Start as a guest to save your comments on this device.</p>
+            <p>{canSignIn
+              ? 'You can use your existing email address to create a Google Account, or continue as a guest.'
+              : 'Add comments to the websites you visit. Start as a guest to save your comments on this device.'}</p>
           </div>
           <div className="welcome__actions">
-            {canSignIn ? (
-              <button type="button" className="btn btn--primary btn--large" onClick={() => void signIn()} disabled={busy}>
-                Continue with Google
-              </button>
-            ) : (
-              <button type="button" className="btn btn--primary btn--large" disabled title="Signing in isn’t available yet">
-                Sign in
-              </button>
-            )}
+            <button type="button" className="btn btn--primary btn--large" onClick={onChooseSignIn}
+              disabled={!canSignIn || busy} title={canSignIn ? undefined : 'Signing in isn’t available yet'}>
+              Sign in
+            </button>
             <button type="button" className="btn btn--soft btn--large" onClick={() => void start()} disabled={busy}>
               Continue as a Guest
             </button>
           </div>
-          {signInError && (
-            <p className="note note--error" role="alert">
-              {SIGN_IN_FAILED}
-            </p>
-          )}
           {failed && (
             <p className="note note--error" role="alert">
               Blob couldn’t save that choice. Try again.
@@ -197,6 +174,7 @@ export function Popup() {
   /** Whether the welcome screen has been answered. Unknown until storage is read. */
   const [onboarded, setOnboarded] = useState<boolean | null>(null);
   /** True when the welcome screen was answered just now, in this very popup. */
+  const [choosingSignIn, setChoosingSignIn] = useState(false);
   const [arrived, setArrived] = useState(false);
   /** Whether signing in is possible here, and who is signed in. Unknown until the background answers. */
   const [account, setAccount] = useState<AccountStatus | null>(null);
@@ -219,13 +197,15 @@ export function Popup() {
       const answer: AccountStatus = reply.ok ? (reply.data as AccountStatus) : { available: false, account: null, failed: false };
       setAccount(answer);
       // An attempt that failed while this popup was closed is reported once, now.
-      if (answer.failed) setNote({ tone: 'error', text: SIGN_IN_FAILED });
+      if (answer.failed && answer.available) setChoosingSignIn(true);
+      // A code was emailed and the popup was closed to go and read it: carry on from the code screen.
+      if (answer.pendingEmail && answer.available && !answer.account) setChoosingSignIn(true);
     });
   }, []);
 
   if (status.kind === 'loading' || onboarded === null || account === null) return <main className="popup" aria-busy="true" />;
 
-  const signIn = async (): Promise<SignInResult> => {
+  const signIn = async (): Promise<GoogleResult> => {
     setNote(null);
     const reply = await ask({ type: 'account/sign-in' });
     if (reply.ok) {
@@ -235,33 +215,50 @@ export function Popup() {
     return reply.error === 'cancelled' ? 'cancelled' : 'failed';
   };
 
-  if (!onboarded) {
-    return (
-      <Welcome
-        canSignIn={account.available}
-        signInFailed={account.failed}
-        onSignIn={async () => {
-          const result = await signIn();
-          if (result === 'signed-in') {
-            // Signing in answers the welcome screen; the background has saved that.
-            setArrived(true);
-            setOnboarded(true);
-          }
-          return result;
-        }}
-        onContinue={async () => {
-          const reply = await ask({ type: 'settings/set', settings: { onboarded: true } });
-          if (reply.ok) {
-            // A note about an earlier sign-in belongs to the welcome screen, not to what follows.
-            setNote(null);
-            setArrived(true);
-            setOnboarded(true);
-          }
-          return reply.ok;
-        }}
-      />
-    );
-  }
+  /**
+   * Signing in by emailed code. Every step is a request to the background,
+   * which talks to Blob's server. The popup never holds a session's secret,
+   * and the digits typed here are sent on and not stored anywhere.
+   */
+  const emailService: EmailService = {
+    async send(email, previousId) {
+      const reply = await ask(previousId ? { type: 'auth/email-request', email, previousId } : { type: 'auth/email-request', email });
+      if (!reply.ok) throw new Error(reply.error);
+      return reply.data as Challenge;
+    },
+    async resend(id) {
+      const reply = await ask({ type: 'auth/email-resend', id });
+      if (!reply.ok) throw new Error(reply.error);
+      return reply.data as Challenge;
+    },
+    async verify(id, code, attemptId) {
+      const reply = await ask({ type: 'auth/email-verify', id, code, attemptId });
+      if (!reply.ok) throw new Error(reply.error);
+      return (reply.data as { result: VerifyResult }).result;
+    },
+  };
+
+  /**
+   * After signing in by either method: ask the background who is signed in and
+   * read whether the welcome screen is answered, rather than assume. The
+   * signed-in popup is shown only if the background agrees there is a session.
+   */
+  const afterSignIn = async () => {
+    const [reply, raw] = await Promise.all([
+      ask({ type: 'account/status' }),
+      browser.storage.local.get(KEYS.settings).catch(() => ({}) as Record<string, unknown>),
+    ]);
+    const answer = reply.ok ? (reply.data as AccountStatus) : null;
+    setChoosingSignIn(false);
+    if (answer?.account) {
+      setAccount(answer);
+      setOnboarded(parseSettings(raw[KEYS.settings]).onboarded);
+      setArrived(true);
+    } else {
+      setAccount(answer ?? { ...account, account: null });
+      setNote({ tone: 'error', text: 'Couldn’t sign in. Try again.' });
+    }
+  };
 
   const ready = status.kind === 'ready' ? status : null;
   const host = ready ? hostLabel(ready.page.origin) : '';
@@ -314,13 +311,6 @@ export function Popup() {
     );
   };
 
-  const logIn = async () => {
-    setBusy(true);
-    const result = await signIn();
-    setBusy(false);
-    if (result === 'failed') setNote({ tone: 'error', text: SIGN_IN_FAILED });
-  };
-
   const signOut = async () => {
     setBusy(true);
     setNote(null);
@@ -337,21 +327,82 @@ export function Popup() {
   const recent = sites.slice(0, RECENT_LIMIT);
   const who = account.account;
 
+  const siteCard = ready ? (
+    <div className="site">
+      <SiteTile icon={ready.icon} letter={host[0]?.toUpperCase() ?? 'B'} />
+      <span className="site__text">
+        <span className="site__title">{ready.title || host}</span>
+        <span className="site__url">{ready.page.origin}</span>
+      </span>
+    </div>
+  ) : (
+    <span />
+  );
+  const recentSites = recent.length > 0 && (
+    <nav className="recent" aria-label="Recent websites">
+      <h2>
+        Recent websites <span>({sites.length})</span>
+      </h2>
+      <ul>
+        {recent.map((site) => (
+          <li key={site.origin}>
+            <a href={site.pages[0]?.page.url ?? site.origin} target="_blank" rel="noopener noreferrer" title={`Open ${site.host}`}>
+              <span className="recent__name">
+                {site.host} <span className="recent__count">({site.count})</span>
+              </span>
+              <span className="recent__open">
+                <Icon svg={externalLink} />
+                Open
+              </span>
+            </a>
+          </li>
+        ))}
+      </ul>
+    </nav>
+  );
+
+  if (choosingSignIn && account.available && !who) {
+    return <EmailAuth site={siteCard} recent={recentSites} googleFailed={account.failed} onGoogle={signIn}
+      service={emailService} resume={account.pendingEmail?.challenge} initialEmail={account.pendingEmail?.email ?? ''}
+      onBack={() => { setChoosingSignIn(false); setAccount({ ...account, failed: false }); }}
+      onAuthenticated={() => void afterSignIn()} />;
+  }
+  if (!onboarded) {
+    return (
+      <Welcome
+        canSignIn={account.available}
+        onChooseSignIn={() => setChoosingSignIn(true)}
+        onContinue={async () => {
+          const reply = await ask({ type: 'settings/set', settings: { onboarded: true } });
+          if (reply.ok) {
+            // A note about an earlier sign-in belongs to the welcome screen, not to what follows.
+            setNote(null);
+            setArrived(true);
+            setOnboarded(true);
+          }
+          return reply.ok;
+        }}
+      />
+    );
+  }
+
+  return <PopupHome siteCard={siteCard} recentSites={recentSites} who={who} ready={ready} here={here} host={host}
+    arrived={arrived} busy={busy} note={note} canSignIn={account.available} onSignIn={() => setChoosingSignIn(true)}
+    onSignOut={signOut} onOpen={openBlob} onToggleSite={() => ready?.lasting ? turnOff() : allowAlways()} />;
+}
+
+export function PopupHome({ siteCard, recentSites, who, ready, here, host, arrived, busy, note, canSignIn,
+  onSignIn, onSignOut, onOpen, onToggleSite }: {
+  siteCard: ReactNode; recentSites: ReactNode; who: AccountStatus['account'];
+  ready: { showing: boolean; lasting: boolean } | null; here: number; host: string;
+  arrived?: boolean; busy?: boolean; note: Note; canSignIn: boolean;
+  onSignIn: () => void; onSignOut: () => void; onOpen: () => void; onToggleSite: () => void;
+}) {
   return (
     <main className={arrived ? 'popup popup--arrived' : 'popup'}>
       <section className="card">
         <div className="card__top">
-          {ready ? (
-            <div className="site">
-              <SiteTile icon={ready.icon} letter={host[0]?.toUpperCase() ?? 'B'} />
-              <span className="site__text">
-                <span className="site__title">{ready.title || host}</span>
-                <span className="site__url">{ready.page.origin}</span>
-              </span>
-            </div>
-          ) : (
-            <span />
-          )}
+          {siteCard}
           {who ? (
             <span className="chip chip--account" title={`Signed in as ${who.name}. Only you can see your comments. They are stored on this device and are not backed up.`}>
               <span className="chip__initials" aria-hidden="true">
@@ -390,11 +441,11 @@ export function Popup() {
           </div>
           {ready && (
             <div className="hero__actions">
-              <button type="button" className="btn btn--primary" onClick={() => void openBlob()} disabled={busy}>
+              <button type="button" className="btn btn--primary" onClick={onOpen} disabled={busy}>
                 {ready.showing ? 'Open Blob' : 'Use Blob on this page'}
               </button>
               <label className="check">
-                <input type="checkbox" checked={ready.lasting} disabled={busy} onChange={() => void (ready.lasting ? turnOff() : allowAlways())} />
+                <input type="checkbox" checked={ready.lasting} disabled={busy} onChange={onToggleSite} />
                 <span className="check__box" aria-hidden="true">
                   <Icon svg={check} />
                 </span>
@@ -409,28 +460,7 @@ export function Popup() {
           )}
         </div>
 
-        {recent.length > 0 && (
-          <nav className="recent" aria-label="Recent websites">
-            <h2>
-              Recent websites <span>({sites.length})</span>
-            </h2>
-            <ul>
-              {recent.map((site) => (
-                <li key={site.origin}>
-                  <a href={site.pages[0]?.page.url ?? site.origin} target="_blank" rel="noopener noreferrer" title={`Open ${site.host}`}>
-                    <span className="recent__name">
-                      {site.host} <span className="recent__count">({site.count})</span>
-                    </span>
-                    <span className="recent__open">
-                      <Icon svg={externalLink} />
-                      Open
-                    </span>
-                  </a>
-                </li>
-              ))}
-            </ul>
-          </nav>
-        )}
+        {recentSites}
       </section>
 
       <footer className="footer">
@@ -439,12 +469,12 @@ export function Popup() {
           Blob
         </span>
         {who ? (
-          <button type="button" className="footer__login footer__login--out" onClick={() => void signOut()} disabled={busy}>
+          <button type="button" className="footer__login footer__login--out" onClick={onSignOut} disabled={busy}>
             <Icon svg={logInIcon} />
             Sign out
           </button>
-        ) : account.available ? (
-          <button type="button" className="footer__login" onClick={() => void logIn()} disabled={busy} title="Sign in with Google">
+        ) : canSignIn ? (
+          <button type="button" className="footer__login" onClick={onSignIn} disabled={busy} title="Sign in to Blob">
             <Icon svg={logInIcon} />
             Login
           </button>

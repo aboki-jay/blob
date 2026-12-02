@@ -10,7 +10,7 @@
 
 import { createAccountService, type AccountService } from '@/lib/account';
 import { handleRequest } from '@/lib/handler';
-import { BlobError, BlobStore, type StorageArea } from '@/lib/storage/store';
+import { BlobError, BlobStore, PENDING_EMAIL_KEY, type StorageArea } from '@/lib/storage/store';
 
 type Listener = (...args: any[]) => void;
 
@@ -60,6 +60,22 @@ const harness = {
     /** What the stand-in server was sent. */
     serverCalls: [] as { url: string; method: string; body?: unknown; authorization?: string }[],
   },
+  /**
+   * Signing in by emailed code. A local mail stand-in: `inbox` holds every
+   * email "sent", newest last, so a test can read the code as a person would.
+   * The server here is a small imitation that follows the same rules as the
+   * real one (which has its own tests); what is under test is the popup and
+   * the background's handling between them.
+   */
+  mail: {
+    /** How the next send goes. */
+    delivery: 'ok' as 'ok' | 'fails',
+    /** How the next check of a code goes: answered, or the connection drops after the server has decided. */
+    connection: 'ok' as 'ok' | 'drops',
+    inbox: [] as { to: string; code: string }[],
+    /** How many times the server decided a try (a retried try is decided once). */
+    decided: 0,
+  },
   /** Sends a command to the overlay, as the popup or background would. */
   command(message: unknown) {
     messageListeners.forEach((listener) => listener(message, { id: 'blob-harness' }, () => undefined));
@@ -86,6 +102,57 @@ const local: StorageArea & { get(keys?: string | string[] | null): Promise<Recor
 
 const store = new BlobStore(local);
 
+/** The browser's memory (chrome.storage.session): kept per tab here, so it survives a reload as it survives the popup closing. */
+const MEMORY_KEY = 'blob-harness-session';
+const memory = {
+  get: async (key: string) => (JSON.parse(sessionStorage.getItem(MEMORY_KEY) ?? '{}') as Record<string, unknown>)[key],
+  set: async (key: string, value: unknown) => {
+    const all = JSON.parse(sessionStorage.getItem(MEMORY_KEY) ?? '{}') as Record<string, unknown>;
+    if (value === null) delete all[key];
+    else all[key] = value;
+    sessionStorage.setItem(MEMORY_KEY, JSON.stringify(all));
+  },
+};
+
+/** The imitation server's codes. Kept with the tab too, so a reload of the popup does not reset the server. */
+interface StandInCode { id: string; to: string; code: string; expiresAt: number; wrong: number; state: 'active' | 'retired' | 'used'; attempts: Record<string, string> }
+const CODES_KEY = 'blob-harness-codes';
+const readCodes = (): StandInCode[] => JSON.parse(sessionStorage.getItem(CODES_KEY) ?? '[]');
+const writeCodes = (codes: StandInCode[]) => sessionStorage.setItem(CODES_KEY, JSON.stringify(codes));
+const INBOX_KEY = 'blob-harness-inbox';
+
+function standInEmailServer(url: string, body: Record<string, any>): { status: number; body: unknown } {
+  const now = Date.now();
+  const codes = readCodes();
+  if (url.endsWith('/sign-in/email/request')) {
+    if (harness.mail.delivery === 'fails') return { status: 502, body: { ok: false, error: 'mail-failed' } };
+    const to = String(body.email);
+    const code = String(Math.floor(Math.random() * 1_000_000)).padStart(6, '0');
+    const id = `stand-in-code-${crypto.randomUUID()}`.slice(0, 40);
+    for (const earlier of codes) if (earlier.state === 'active' && (earlier.to.toLowerCase() === to.toLowerCase() || earlier.id === body.previousId)) earlier.state = 'retired';
+    codes.push({ id, to, code, expiresAt: now + 600_000, wrong: 0, state: 'active', attempts: {} });
+    writeCodes(codes);
+    harness.mail.inbox.push({ to, code });
+    sessionStorage.setItem(INBOX_KEY, JSON.stringify(harness.mail.inbox));
+    return { status: 200, body: { ok: true, challenge: { id, maskedEmail: `${to[0]}•••@${to.split('@')[1]}`, expiresAt: now + 600_000, resendAt: now + 60_000 } } };
+  }
+  const entry = codes.find((each) => each.id === body.challengeId);
+  if (!entry) return { status: 200, body: { ok: true, result: 'expired' } };
+  let result = entry.attempts[body.attemptId];
+  if (!result) {
+    harness.mail.decided++;
+    if (entry.expiresAt <= now || entry.state !== 'active') result = 'expired';
+    else if (entry.wrong >= 5) result = 'locked';
+    else if (entry.code === body.code) result = 'accepted';
+    else result = ++entry.wrong >= 5 ? 'locked' : 'incorrect';
+    if (result === 'accepted') entry.state = 'used';
+    entry.attempts[body.attemptId] = result;
+    writeCodes(codes);
+  }
+  if (result !== 'accepted') return { status: 200, body: { ok: true, result } };
+  return { status: 200, body: { ok: true, result, token: 'stand-in-session-secret-0123456789', account: { name: 'Blob user' }, expiresAt: now + 30 * 24 * 60 * 60 * 1000 } };
+}
+
 const REDIRECT = 'https://blob-harness.chromiumapp.org/';
 let accountService: AccountService | undefined;
 /** Made on first use, so a test can set `harness.signIn` before the page asks. */
@@ -103,8 +170,15 @@ const account = (): AccountService =>
       if (harness.signIn.outcome === 'google-fails') throw new Error('Authorization page could not be loaded.');
       return `${REDIRECT}#id_token=stand-in.google.note&authuser=0`;
     },
+    pending: { read: () => memory.get(PENDING_EMAIL_KEY), write: (value) => memory.set(PENDING_EMAIL_KEY, value) },
     fetch: async (url, init) => {
       harness.signIn.serverCalls.push({ url, method: init.method, body: init.body ? JSON.parse(init.body) : undefined, authorization: init.headers.authorization });
+      if (url.includes('/sign-in/email/')) {
+        const answer = standInEmailServer(url, JSON.parse(init.body ?? '{}'));
+        // The server has decided; then the answer is lost on its way back.
+        if (url.endsWith('/verify') && harness.mail.connection === 'drops') throw new TypeError('Failed to fetch');
+        return { status: answer.status, json: async () => answer.body };
+      }
       if (harness.signIn.outcome === 'server-down') throw new TypeError('Failed to fetch');
       const body = url.endsWith('/sign-in/google')
         ? { ok: true, token: 'stand-in-session-secret-0123456789', account: { name: harness.signIn.name }, expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000 }
@@ -167,6 +241,12 @@ const fake = {
 };
 
 Object.assign(globalThis, { chrome: fake, __blobHarness: harness });
+// Emails "sent" before a reload are still in the inbox afterwards.
+try {
+  harness.mail.inbox = JSON.parse(sessionStorage.getItem(INBOX_KEY) ?? '[]');
+} catch {
+  /* a blank page has no storage */
+}
 // The stored list of enabled sites starts with this one, as it would after "Always show".
 try {
   if (!('blob:sites' in readAll())) {

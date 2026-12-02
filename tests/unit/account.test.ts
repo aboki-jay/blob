@@ -116,7 +116,7 @@ describe('signing in', () => {
     expect(area.items).toEqual({});
     // Asking does not use the note up, unless the asker is going to show it.
     expect(await account.status()).toEqual({ available: true, account: null, failed: true });
-    expect(await account.status(true)).toEqual({ available: true, account: null, failed: true });
+    expect(await account.status(true)).toEqual({ available: true, account: null, failed: true, pendingEmail: null });
     expect((await account.status()).failed).toBe(false);
   });
 

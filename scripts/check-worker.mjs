@@ -43,6 +43,22 @@ else if (!new RegExp(`PRODUCTION_HOSTS\\s*=\\s*\\[[^\\]]*'${host.replaceAll('.',
   problems.push(`The server's PRODUCTION_HOSTS does not list ${host}, so the test sign-in would not be refused there.`);
 }
 
+// Email sign-in. The sending key is a secret and must never be written in the
+// configuration; the stand-in mail address is for a developer's own machine
+// (.dev.vars) and must never be configured for any deployed copy.
+const everyVars = [config.vars ?? {}, ...Object.values(config.env ?? {}).map((env) => env?.vars ?? {})];
+for (const vars of everyVars) {
+  if ('RESEND_API_KEY' in vars) problems.push('RESEND_API_KEY is written in wrangler.jsonc. It is a secret: set it with `npx wrangler secret put RESEND_API_KEY`.');
+  if ('MAIL_STAND_IN_URL' in vars) problems.push('MAIL_STAND_IN_URL is set in wrangler.jsonc. It belongs only in .dev.vars on a developer\'s machine.');
+  if ('FINGERPRINT_KEY' in vars) problems.push('FINGERPRINT_KEY is written in wrangler.jsonc. It is a secret.');
+}
+if (!source.includes('env.MAIL_STAND_IN_URL && isLocal(url)')) {
+  problems.push('The server no longer limits MAIL_STAND_IN_URL to localhost, so a deployed copy could be told to hand sign-in codes to another address.');
+}
+for (const [where, vars] of [['the real service', config.vars], ['the test copy', test?.vars]]) {
+  if (vars && !/^[^<>]+ <[^<>@\s]+@[^<>@\s]+>$/.test(vars.OTP_FROM ?? '')) problems.push(`OTP_FROM for ${where} should read like "Blob <no-reply@example.com>".`);
+}
+
 if (problems.length) {
   console.error('Worker check failed:');
   for (const problem of problems) console.error(`  - ${problem}`);

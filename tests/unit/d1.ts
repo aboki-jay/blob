@@ -12,12 +12,18 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import type { Db, DbResult, DbStatement } from '../../worker/api/src/db';
 
-const MIGRATION = fileURLToPath(new URL('../../worker/api/migrations/0001_init.sql', import.meta.url));
+const MIGRATIONS = fileURLToPath(new URL('../../worker/api/migrations/', import.meta.url));
+/** Every migration, in the order Cloudflare applies them: by file name. */
+const migrations = () =>
+  readdirSync(MIGRATIONS)
+    .filter((name) => name.endsWith('.sql'))
+    .sort()
+    .map((name) => readFileSync(MIGRATIONS + name, 'utf8'));
 
 export interface Tally {
   /** Trips to the database (a batch is one trip). */
@@ -46,7 +52,7 @@ const readsRows = (sql: string) => /^\s*(SELECT|WITH)\b/i.test(sql) || /\bRETURN
 export function createTestDb(): TestDb {
   const raw = new DatabaseSync(':memory:');
   raw.exec('PRAGMA foreign_keys = ON'); // D1 enforces these links by default
-  raw.exec(readFileSync(MIGRATION, 'utf8'));
+  for (const sql of migrations()) raw.exec(sql);
 
   const total = newTally();
   const current = new AsyncLocalStorage<Tally>();

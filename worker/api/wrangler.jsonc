@@ -34,7 +34,11 @@
     "PUBLIC_ORIGIN": "https://blob.davidokunlola.com",
     // Blob's "Sign in with Google" client. A client id is public by design: it
     // is also in the extension's code. No client secret is used anywhere.
-    "GOOGLE_CLIENT_ID": "89981324590-rij6cnetp3e76gg8lt4ggft2345mjkhv.apps.googleusercontent.com"
+    "GOOGLE_CLIENT_ID": "89981324590-rij6cnetp3e76gg8lt4ggft2345mjkhv.apps.googleusercontent.com",
+    // Who sign-in code emails come from. The domain is verified with Resend by
+    // the maintainer. Not a secret; the sending key (RESEND_API_KEY) is, and is
+    // set with `npx wrangler secret put RESEND_API_KEY`, never written here.
+    "OTP_FROM": "Blob <no-reply@auth.davidokunlola.com>"
   },
 
   // FINGERPRINT_KEY (the key sign-in identities are scrambled with) is a secret:
@@ -63,7 +67,8 @@
         // real service's address whatever this says (see src/index.ts).
         "TEST_SIGN_IN": "on",
         // Settings are not inherited by the test copy, so the client id is repeated.
-        "GOOGLE_CLIENT_ID": "89981324590-rij6cnetp3e76gg8lt4ggft2345mjkhv.apps.googleusercontent.com"
+        "GOOGLE_CLIENT_ID": "89981324590-rij6cnetp3e76gg8lt4ggft2345mjkhv.apps.googleusercontent.com",
+        "OTP_FROM": "Blob <no-reply@auth.davidokunlola.com>"
       }
     }
   }

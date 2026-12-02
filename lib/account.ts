@@ -5,7 +5,14 @@
  * before, and signing in uploads none of them: it only tells Blob's sharing
  * server who this is, so that later they can share a comment if they choose.
  *
- * How it goes: Blob opens Google's own sign-in window. Google hands back a
+ * There are two ways in. With Google (below). Or with a six-digit code that
+ * Blob's server emails to an address: the popup asks for a code, the person
+ * types it, and the server answers with a session. The digits pass through
+ * here on their way to the server and are never stored or logged. The address
+ * and the pending request are kept only in the browser's memory (see
+ * `pending`), so that closing the popup to look at the email loses nothing.
+ *
+ * How Google goes: Blob opens Google's own sign-in window. Google hands back a
  * short signed note saying who signed in. Blob passes that note to its server,
  * which checks it and answers with a session. Blob never sees a password and
  * never gets permission to read anything in the Google account.
@@ -14,7 +21,17 @@
  * `entrypoints/background.ts` supplies the real ones.
  */
 
-import { BlobError, type BlobStore } from './storage/store';
+import { BlobError, parsePendingEmail, type BlobStore } from './storage/store';
+import type { EmailChallenge, PendingEmail } from './types';
+
+export type { EmailChallenge, PendingEmail };
+
+/** What the server said about one try at a code. */
+export type CodeResult = 'accepted' | 'incorrect' | 'expired' | 'locked';
+const CODE_RESULTS: readonly CodeResult[] = ['accepted', 'incorrect', 'expired', 'locked'];
+
+/** A finished or abandoned code request is forgotten this long after its deadline. Until then the popup can say it has expired. */
+const PENDING_KEPT_MS = 60 * 60 * 1000;
 
 /** Blob's "Sign in with Google" client. Public by design; there is no client secret. */
 export const GOOGLE_CLIENT_ID = '89981324590-rij6cnetp3e76gg8lt4ggft2345mjkhv.apps.googleusercontent.com';
@@ -66,6 +83,12 @@ export interface AccountStatus {
    * when it is opened again.
    */
   failed: boolean;
+  /**
+   * For the popup only: a code that has been emailed and not yet entered, with
+   * the address it went to, so that reopening the popup carries on where it
+   * left off. Never given to the copy of Blob that runs inside web pages.
+   */
+  pendingEmail?: PendingEmail | null;
 }
 
 export interface AccountDeps {
@@ -80,11 +103,27 @@ export interface AccountDeps {
   now(): number;
   /** A fresh random value for each sign-in. */
   nonce(): string;
+  /**
+   * Where the pending email-code request is kept: the browser's memory
+   * (chrome.storage.session), which is never written to disk and is emptied
+   * when the browser closes. Without one, it lives in this service's own memory.
+   */
+  pending?: { read(): Promise<unknown>; write(value: PendingEmail | null): Promise<void> };
 }
 
 export interface AccountService {
-  /** `consumeFailure`: the caller will tell the person about a failed sign-in, so it need not be reported again. */
-  status(consumeFailure?: boolean): Promise<AccountStatus>;
+  /**
+   * `forPopup`: the caller is the toolbar popup. It will tell the person about a
+   * failed sign-in, so that need not be reported again, and it is given any
+   * pending email-code request.
+   */
+  status(forPopup?: boolean): Promise<AccountStatus>;
+  /** Emails a code to `email`. `previousId` is the request this one replaces, when the address was corrected or the code resent. */
+  requestEmailCode(email: string, previousId?: string): Promise<EmailChallenge>;
+  /** Emails a fresh code to the address the pending request went to. */
+  resendEmailCode(id: string): Promise<EmailChallenge>;
+  /** Checks a code. `attemptId` names this try; send the same one again after a lost connection. */
+  verifyEmailCode(id: string, code: string, attemptId: string): Promise<CodeResult>;
   signIn(): Promise<{ name: string }>;
   signOut(): Promise<void>;
 }
@@ -100,6 +139,42 @@ export function createAccountService(deps: AccountDeps): AccountService {
   let inFlight: Promise<{ name: string }> | null = null;
 
   const timeout = (ms: number) => (typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(ms) : undefined);
+
+  let remembered: PendingEmail | null = null;
+  const pending = deps.pending ?? { read: async () => remembered, write: async (value: PendingEmail | null) => void (remembered = value) };
+  const readPending = async () => parsePendingEmail(await pending.read().catch(() => null));
+
+  /** Posts JSON to the sharing server. Null if it could not be reached or did not answer with JSON. */
+  async function post(path: string, body: unknown, ms: number): Promise<{ status: number; body: unknown } | null> {
+    try {
+      const response = await deps.fetch(`${deps.apiUrl}/api/v1${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: timeout(ms) });
+      return { status: response.status, body: await response.json().catch(() => null) };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Saves the session a successful sign-in was given. Throws if the answer is not what a sign-in looks like. */
+  async function startSession(body: unknown): Promise<{ name: string }> {
+    const account = isRecord(body) && isRecord(body.account) ? body.account : null;
+    if (!isRecord(body) || body.ok !== true || typeof body.token !== 'string' || !/^[A-Za-z0-9_-]{20,100}$/.test(body.token)) throw new BlobError('sign-in-failed');
+    if (!account || typeof account.name !== 'string' || !account.name || typeof body.expiresAt !== 'number') throw new BlobError('sign-in-failed');
+    const name = account.name.slice(0, 60);
+    await deps.store.setSession({ token: body.token, name, expiresAt: body.expiresAt });
+    return { name };
+  }
+
+  async function requestEmailCode(email: string, previousId?: string): Promise<EmailChallenge> {
+    if (!available) throw new BlobError('unavailable');
+    const address = email.trim();
+    // Half a minute: the server has to hand the email to the email service before it answers.
+    const reply = await post('/sign-in/email/request', previousId ? { email: address, previousId } : { email: address }, 30_000);
+    const challenge = reply?.status === 200 && isRecord(reply.body) && reply.body.ok === true ? parsePendingEmail({ challenge: reply.body.challenge, email: address })?.challenge : undefined;
+    // Not sent: whatever request was pending before is left exactly as it was.
+    if (!challenge) throw new BlobError('send-failed');
+    await pending.write({ challenge, email: address });
+    return challenge;
+  }
 
   async function signIn(): Promise<{ name: string }> {
     if (!available) throw new BlobError('unavailable');
@@ -128,29 +203,15 @@ export function createAccountService(deps: AccountDeps): AccountService {
     const idToken = returned.get('id_token');
     if (!idToken) throw new BlobError('sign-in-failed');
 
-    let body: unknown;
-    try {
-      const response = await deps.fetch(`${deps.apiUrl}/api/v1/sign-in/google`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ idToken, nonce }),
-        signal: timeout(15_000),
-      });
-      body = response.status === 200 ? await response.json() : null;
-    } catch {
-      body = null;
-    }
-    const account = isRecord(body) && isRecord(body.account) ? body.account : null;
-    if (!isRecord(body) || body.ok !== true || typeof body.token !== 'string' || !/^[A-Za-z0-9_-]{20,100}$/.test(body.token)) throw new BlobError('sign-in-failed');
-    if (!account || typeof account.name !== 'string' || !account.name || typeof body.expiresAt !== 'number') throw new BlobError('sign-in-failed');
-
-    const name = account.name.slice(0, 60);
-    await deps.store.setSession({ token: body.token, name, expiresAt: body.expiresAt });
-    return { name };
+    const reply = await post('/sign-in/google', { idToken, nonce }, 15_000);
+    const signedIn = await startSession(reply?.status === 200 ? reply.body : null);
+    // Signed in another way: an emailed code that was waiting is no longer needed.
+    await pending.write(null).catch(() => undefined);
+    return signedIn;
   }
 
   return {
-    async status(consumeFailure = false) {
+    async status(forPopup = false) {
       let session = await deps.store.readSession();
       if (session && session.expiresAt <= deps.now()) {
         // The sign-in has run its course. Forget it quietly; comments stay.
@@ -158,7 +219,44 @@ export function createAccountService(deps: AccountDeps): AccountService {
         session = null;
       }
       const result: AccountStatus = { available, account: session ? { name: session.name } : null, failed };
-      if (consumeFailure) failed = false;
+      if (forPopup) {
+        failed = false;
+        let waiting = session ? null : await readPending();
+        // Long past its deadline: nothing to carry on with.
+        if (waiting && waiting.challenge.expiresAt + PENDING_KEPT_MS <= deps.now()) waiting = null;
+        if (!waiting) await pending.write(null).catch(() => undefined);
+        result.pendingEmail = waiting;
+      }
+      return result;
+    },
+
+    requestEmailCode,
+
+    async resendEmailCode(id) {
+      const waiting = await readPending();
+      // The address is only known here. If the browser was closed in between, they start again.
+      if (!waiting || waiting.challenge.id !== id) throw new BlobError('send-failed');
+      return requestEmailCode(waiting.email, id);
+    },
+
+    async verifyEmailCode(id, code, attemptId) {
+      if (!available) throw new BlobError('unavailable');
+      const reply = await post('/sign-in/email/verify', { challengeId: id, code, attemptId }, 20_000);
+      const result = reply?.status === 200 && isRecord(reply.body) && reply.body.ok === true ? CODE_RESULTS.find((known) => known === (reply.body as Record<string, unknown>).result) : undefined;
+      // No answer, or not one that makes sense: the popup offers Retry, with the same try.
+      if (!result) throw new BlobError('sign-in-failed');
+      if (result === 'accepted') {
+        await startSession(reply!.body);
+        await pending.write(null).catch(() => undefined);
+        failed = false;
+        return result;
+      }
+      // Remember how it stands, so that reopening the popup shows the same thing.
+      const waiting = await readPending();
+      if (waiting && waiting.challenge.id === id && result !== 'incorrect') {
+        const challenge = result === 'locked' ? { ...waiting.challenge, locked: true } : { ...waiting.challenge, expiresAt: Math.min(waiting.challenge.expiresAt, deps.now()) };
+        await pending.write({ ...waiting, challenge }).catch(() => undefined);
+      }
       return result;
     },
 
@@ -186,6 +284,7 @@ export function createAccountService(deps: AccountDeps): AccountService {
       const session = await deps.store.readSession();
       // Forget the sign-in on this device first: that part must not depend on the network.
       await deps.store.setSession(null);
+      await pending.write(null).catch(() => undefined);
       if (!session || !available) return;
       // Then tell the server to end the session. If it cannot be reached, the
       // session simply runs out by itself; this device no longer holds its secret.

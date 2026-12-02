@@ -34,6 +34,7 @@ await page.addInitScript((icon) => {
 await page.goto(`${ORIGIN}/popup.html`);
 await shot(page, '24-popup-welcome-google');
 
+await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 await page.getByRole('button', { name: 'Continue with Google' }).click();
 await page.getByRole('alert').waitFor();
 await shot(page, '25-popup-sign-in-failed');

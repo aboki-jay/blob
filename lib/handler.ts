@@ -86,6 +86,21 @@ export async function handleRequest(raw: unknown, sender: Sender, deps: HandlerD
       case 'account/sign-out':
         await deps.account.signOut();
         return { ok: true, data: null };
+      // Signing in by emailed code is the popup's alone. The copy of Blob inside a
+      // web page can neither send emails nor learn the address or the code.
+      case 'auth/email-request':
+        if (!sender.fromExtensionPage) throw new BlobError('forbidden');
+        return { ok: true, data: await deps.account.requestEmailCode(request.email, request.previousId) };
+      case 'auth/email-resend':
+        if (!sender.fromExtensionPage) throw new BlobError('forbidden');
+        return { ok: true, data: await deps.account.resendEmailCode(request.id) };
+      case 'auth/email-verify': {
+        if (!sender.fromExtensionPage) throw new BlobError('forbidden');
+        const result = await deps.account.verifyEmailCode(request.id, request.code, request.attemptId);
+        // Signing in answers the welcome screen's question, as it does with Google.
+        if (result === 'accepted') await store.updateSettings({ onboarded: true }).catch(() => undefined);
+        return { ok: true, data: { result } };
+      }
       case 'tab/activate':
         if (!sender.fromExtensionPage) throw new BlobError('forbidden');
         await deps.activateTab(request.tabId);

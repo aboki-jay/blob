@@ -19,6 +19,7 @@ import {
   type BlobSettings,
   type Drafts,
   type EnabledSites,
+  type PendingEmail,
   type Reaction,
   type Thread,
   type ThreadStatus,
@@ -148,6 +149,24 @@ export function parseSites(raw: unknown): EnabledSites {
 export function parseAccount(raw: unknown): AccountInfo | null {
   if (!isRecord(raw) || typeof raw.name !== 'string' || !raw.name || typeof raw.expiresAt !== 'number') return null;
   return { name: raw.name.slice(0, 60), expiresAt: raw.expiresAt };
+}
+
+/**
+ * Where a pending email-code request is kept. This key is used in
+ * chrome.storage.session (the browser's memory), not in the saved storage the
+ * rest of this file looks after, and it is never among KEYS.
+ */
+export const PENDING_EMAIL_KEY = 'blob:pending-email';
+
+/** Returns a pending email-code request, or null if what was stored is not one. */
+export function parsePendingEmail(raw: unknown): PendingEmail | null {
+  if (!isRecord(raw) || typeof raw.email !== 'string' || !raw.email || raw.email.length > 254) return null;
+  const c = raw.challenge;
+  if (!isRecord(c) || typeof c.id !== 'string' || !/^[A-Za-z0-9_-]{16,64}$/.test(c.id)) return null;
+  if (typeof c.maskedEmail !== 'string' || !c.maskedEmail || c.maskedEmail.length > 270) return null;
+  if (typeof c.expiresAt !== 'number' || typeof c.resendAt !== 'number' || !Number.isFinite(c.expiresAt) || !Number.isFinite(c.resendAt)) return null;
+  const challenge = { id: c.id, maskedEmail: c.maskedEmail, expiresAt: c.expiresAt, resendAt: c.resendAt };
+  return { email: raw.email, challenge: c.locked === true ? { ...challenge, locked: true } : challenge };
 }
 
 const clamp01 = (n: number) => (Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 0.5);

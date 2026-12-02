@@ -1,6 +1,6 @@
 # Milestone 2: Shared threads
 
-**In progress.** Step 1 of the order of work (the server, its rules and the load test) and step 2 (signing in and out in the extension, with Google) are built and tested. Only a test copy of the server is deployed, and a copy of Blob signs in only if it was built with that server's address. Steps 3 to 7 are not built. See [STATUS.md](STATUS.md) for what was verified and how.
+**In progress.** Step 1 of the order of work (the server, its rules and the load test) and step 2 (signing in and out in the extension, with Google) are built and tested. The emailed sign-in code, from step 7, is built for the extension's popup and tested with a mail stand-in; it is not deployed and no real email has been sent. Only a test copy of the server is deployed, and a copy of Blob signs in only if it was built with that server's address. Steps 3 to 7 are not built. See [STATUS.md](STATUS.md) for what was verified and how.
 
 Use `grill-me` and its companion `grilling` for the remaining milestone decisions. For each flow, walk through the expected outcome and what happens when access changes, an operation fails or someone retries it. Discuss the trade-offs with the maintainer before recording a decision or implementing it.
 
@@ -34,6 +34,8 @@ Sharing cannot work with nothing stored: a comment someone else can read has to 
 | For each account: a random Blob id, a display name and the person's avatar choice (initials by default) | To identify authors consistently in the extension and on the web | The account is deleted |
 | A scrambled fingerprint of the sign-in identity (Google's account number, or the email address) | To recognise the same person next time. The number or address itself is not stored. | The account is deleted |
 | A scrambled fingerprint of each sign-in session | To keep someone signed in | Sign-out, or it expires |
+| For an emailed sign-in code: scrambles of the address and of the code | To check the code that comes back | About an hour after the code's 10 minutes |
+| A scramble of the internet address a code was requested from, in a counter | To cap how many codes one place can request | Two hours |
 
 Sign-in alone does not save or publish a Google photo. Choosing **Use my Google photo** permits Blob to keep that specific version for the account and display it beside the person's shared comments. How Blob stores, serves and retires the chosen version is still open.
 
@@ -64,7 +66,7 @@ Settled with the maintainer before step 2 was built.
 - **How Blob learns who someone is.** Blob opens Google's own sign-in window. Google hands back a short signed note saying which account signed in and what name it goes by. Blob passes the note to its server, which checks Google's signature, that the note was made for Blob's client, that it has not expired, and that it answers the sign-in this browser just started. Then the server starts a Blob session. Blob asks Google only for "who is this" (`openid profile`): no email address, and no permission to read anything in the Google account. No client secret is used.
 - **A fixed extension ID.** Google returns to an address made from the extension's ID, so the ID must be the same wherever Blob is loaded. A public key in the manifest fixes it at `afckmoackeidmenkdkpegmhfjcbnkdac`. The key's private half was never saved and is not needed. The Chrome Web Store assigns its own ID and does not accept this field: a build for the store leaves it out, and the store's address is added to the Google client as a second redirect address.
 - **Which server, while building.** The test copy on Cloudflare. Its address is read at build time from `.env.local`, which Git ignores, because the address contains the Cloudflare account's name. A build without it shows signing in switched off and makes no sign-in request. The real service is still deployed in step 4.
-- **What step 2 includes.** "Continue with Google" on the welcome screen of the popup and of the drawer; a signed-in state showing the name and its initials; Sign out, which keeps everything on the device. Changing the name, the Google photo, and deleting the account come with the Profile work in step 6.
+- **What step 2 includes.** The popup opens the sign-in chooser from its welcome screen or footer. The drawer offers **Continue with Google** directly. The signed-in state shows the name and initials. Signing out keeps comments on the device. Changing the name, the Google photo, and deleting the account come with the Profile work in step 6.
 
 | What happens | What the person sees |
 | --- | --- |
@@ -85,6 +87,27 @@ The [sign-in email template](email/README.md#sign-in-code) includes the subject,
 - **Rules for a code.** A code lasts 10 minutes and stops working after 5 wrong tries. A successful replacement send invalidates the old code. A failed send leaves the previous code valid for its remaining time and attempts. At most one request a minute per address.
 - **What the email says.** The code, how long it lasts, and one friendly line inviting feedback at blob@davidokunlola.com. Nothing about any conversation, page or person, because the email passes through another company. (Maintainer's decision, 28 November 2026.) No "buy me a coffee" or other payment line: the maintainer raised one and decided against it for this email, because a sign-in email with a payment link reads like a scam and teaches people to click links in sign-in emails. If a donation page is ever made, it belongs in the About section and the README.
 - The maintainer creates the Resend account and its sending key. The key is a Worker secret, typed in by the maintainer and never written into the repository.
+
+### Sign-in code: as built (1 December 2026)
+
+Built for the extension's popup, from the maintainer's brief of that day: send from `Blob <no-reply@auth.davidokunlola.com>` through the sharing server, with the approved template; the maintainer manages the domain and the key. The web page half of step 7 waits for step 4.
+
+Resend's free plan, rechecked on 1 December 2026 as this section asked: still 3,000 emails a month and 100 a day. Two things read more precisely than before: the day is the UTC day, and what Resend keeps for 30 days is **each email with its content**, not only a log. So Resend holds the address and the code for 30 days. The code is useless after 10 minutes, but the address is the disclosure that matters, and [PRIVACY.md](PRIVACY.md) now says so.
+
+Choices made while building, for the maintainer to know and overrule:
+
+- **Two caps beyond the agreed rules.** 10 codes a day for one address, and 20 an hour from one internet address. Without them, anyone could have Blob email a stranger once a minute all day, or use up the day's 100 emails for everybody. The second needs the server to keep a scramble of the requester's internet address for two hours, which "What the server keeps" already allowed for.
+- **A new account is named "Blob user".** The plan says never to make a name from the address and to ask for one before the first share or reply. That question belongs to steps 3 and 4, so until then the popup shows "Blob user".
+- **An address and a Google account are separate accounts**, even for the same person, because Blob does not ask Google for an email address and so cannot know they match.
+- **Asking again after a lost connection.** An accepted try that is asked about again is given a fresh session and the first, which nobody received, is ended. This is honoured until two minutes past the code's deadline, after which the answer is "expired" and a new code is needed.
+- **Only plain Latin-alphabet addresses** are accepted for now. An address in another script is refused as incomplete.
+- **Where the pending request lives.** In the browser's memory (`chrome.storage.session`), with the address: never on disk, never readable from web pages, gone when the browser closes. If the browser is closed mid sign-in, the person asks for a new code.
+- **A code that was emailed but not confirmed.** If the email went out and the server then failed before switching the code on, that code will not work and the person is told the send failed. Rare, and it errs toward never accepting a code the server did not confirm.
+
+Left as they are, and worth a look:
+
+- The approved template has no hidden preview line, so most mail apps will show "Blob Your sign-in code Enter this code…" as the preview, not the documented "Enter this code in Blob within 10 minutes." The template was not altered.
+- The welcome screen's line "You can use your existing email address to create a Google Account" was written for when Google was the only way in.
 
 ### Sign-in screens and recovery (28 November 2026)
 
@@ -236,7 +259,7 @@ Small steps, each reviewable on its own:
 4. The web page for recipients: sign in, read, reply.
 5. "Open on the page" for recipients with the extension.
 6. The owner's Shared label, Save to History for recipients, account deletion and privacy documentation.
-7. Sign in with an emailed one-time code, for people without a Google account. A six-digit code typed into the popup or the web page; no password. See "Sign-in code decisions".
+7. **Built for the popup, 1 December 2026; not deployed.** Sign in with an emailed one-time code, for people without a Google account. A six-digit code typed into the popup or the web page; no password. See "Sign-in code decisions".
 
 ## Still to confirm
 
