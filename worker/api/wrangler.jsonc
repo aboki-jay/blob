@@ -1,0 +1,126 @@
+// Blob's sharing server. See README.md in this folder.
+//
+// Two copies are described here:
+//   - the real service (the settings at the top), at blob.davidokunlola.com;
+//     docs/STATUS.md says whether it has been deployed;
+//   - a test copy (under "env" > "test"), for the load test and for trying things.
+//
+// `npm run check:worker` reads this file and fails if the test-only sign-in
+// could ever be switched on for the real service.
+{
+  "name": "blob-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-26",
+
+  // The real service's one address. No workers.dev address (it would carry the
+  // Cloudflare account's name) and no preview addresses.
+  //
+  // Wrangler hands "routes" down to every environment that does not set its
+  // own, so the test copy below sets an empty list. Without that, deploying the
+  // test copy would move this address onto it. `npm run check:worker` fails if
+  // the test copy could inherit it.
+  //
+  // Two lines, and both are needed. The first makes the address exist. The
+  // second makes this Worker answer it: the maintainer's portfolio website has a
+  // catch-all rule for every address under davidokunlola.com, which otherwise
+  // answers here first (it did, with its "Page not found", for a few minutes on
+  // 4 December 2026 when the second line was missing).
+  //
+  // The address used to belong to the small Worker in worker/email-assets,
+  // which served the sign-in email's pictures. The real service took it over on
+  // 4 December 2026 and serves those pictures itself. See README.md.
+  "routes": [
+    { "pattern": "blob.davidokunlola.com", "custom_domain": true },
+    { "pattern": "blob.davidokunlola.com/*", "zone_name": "davidokunlola.com" }
+  ],
+  "workers_dev": false,
+  "preview_urls": false,
+
+  // No stored logs. The server also serves the pictures in the sign-in email,
+  // and Blob's privacy policy says no record is kept of who fetched one.
+  "observability": { "enabled": false },
+
+  // The web page for recipients, built by `npm run build:recipient` (run it
+  // before `wrangler dev` or `wrangler deploy`: the folder does not exist until
+  // then). The server answers /t/<code> itself, with the page and its safety
+  // headers; Cloudflare hands out the page's own files under /assets/ directly.
+  // The same build copies the sign-in email's pictures into email/, which the
+  // server hands out at /email/.
+  // The test copy uses the same settings.
+  "assets": {
+    "directory": "../../.output/recipient",
+    "binding": "ASSETS",
+    "html_handling": "none",
+    "not_found_handling": "none",
+    "run_worker_first": ["/*", "!/assets/*"]
+  },
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "blob",
+      // Made by the maintainer with `npx wrangler d1 create blob` on 4 December
+      // 2026. An id is a name, not a key: it is no use without the account's sign-in.
+      "database_id": "a6ea057e-e20b-47a4-871c-fcaf26b750bc",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  // Every 15 minutes: delete conversations past their deadline, ended sessions
+  // and old counters.
+  "triggers": { "crons": ["*/15 * * * *"] },
+
+  "vars": {
+    "PUBLIC_ORIGIN": "https://blob.davidokunlola.com",
+    // The real service's own "Sign in with Google" client, from its own Google
+    // project: NOT the test copy's, which is limited to a few test accounts. The
+    // server believes only notes Google made for the client named here, so a
+    // sign-in meant for the test copy is refused. The maintainer made this client
+    // on 4 December 2026. Were it ever emptied, the real service would refuse
+    // Google sign-in altogether and the store build would show signing in
+    // switched off. A client id is public by design, and the store build of the
+    // extension reads it from here (npm run build:store). No client secret is
+    // used anywhere.
+    "GOOGLE_CLIENT_ID": "586212227141-1i9tv99kljqf754se7tcvivtufnshvcc.apps.googleusercontent.com",
+    // Who sign-in code emails come from. The domain is verified with Resend by
+    // the maintainer. Not a secret; the sending key (RESEND_API_KEY) is, and is
+    // set with `npx wrangler secret put RESEND_API_KEY`, never written here.
+    "OTP_FROM": "Blob <no-reply@auth.davidokunlola.com>"
+  },
+
+  // FINGERPRINT_KEY (the key sign-in identities are scrambled with) is a secret:
+  //   npx wrangler secret put FINGERPRINT_KEY
+  // It is deliberately not written here.
+
+  "env": {
+    // The test copy: its own name, its own database, its own workers.dev address.
+    // Never the real one. Also what `wrangler dev --env test` runs locally.
+    "test": {
+      "name": "blob-api-test",
+      "workers_dev": true,
+      // Must stay here and stay empty: see "routes" at the top.
+      "routes": [],
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "blob-test",
+          // Made with `npx wrangler d1 create blob-test` on 28 November 2026.
+          // An id is a name, not a key: it is no use without the account's sign-in.
+          "database_id": "9ddb23f7-8845-4442-809d-48da892fe82c",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "triggers": { "crons": ["*/15 * * * *"] },
+      "vars": {
+        // Lets tests sign in without Google. The server also refuses it at the
+        // real service's address whatever this says (see src/index.ts).
+        "TEST_SIGN_IN": "on",
+        // The test copy's own Google client (the staging project, with its short
+        // list of test accounts). Builds for the test copy name the same one in
+        // .env.local as WXT_GOOGLE_CLIENT_ID.
+        "GOOGLE_CLIENT_ID": "89981324590-rij6cnetp3e76gg8lt4ggft2345mjkhv.apps.googleusercontent.com",
+        "OTP_FROM": "Blob <no-reply@auth.davidokunlola.com>"
+      }
+    }
+  }
+}

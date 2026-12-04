@@ -1,0 +1,76 @@
+/*
+ * Blob's two public pages: the home page (home.html) and the privacy policy
+ * (privacy.html). Plain on purpose, until they are designed: they use the
+ * sign-in screen's own page, header, typefaces and purple (landing.css, which
+ * this file does not change) and the conversation view's colours, widths and
+ * type sizes (screens.css). No scripts, so nothing here depends on one.
+ */
+.site {
+  --fill1: #f9fafa;
+  --fill3: #e9eaec;
+  --line: #dedfe3;
+  --ink: #26272c;
+  --muted: #676a79;
+  display: flex;
+  flex-direction: column;
+}
+.site-home { display: flex; align-items: center; gap: 7px; color: inherit; text-decoration: none; }
+.site-home:focus-visible, .site-main a:focus-visible, .site-footer a:focus-visible { outline: 3px solid var(--purple); outline-offset: 3px; border-radius: 4px; }
+
+.site-main {
+  flex: 1;
+  width: 100%;
+  max-width: 680px;
+  margin-inline: auto;
+  padding: clamp(28px, 6vw, 56px) 20px 56px;
+  color: var(--ink);
+  font-size: 16px;
+  line-height: 24px;
+}
+.site-main h1 { margin: 0; color: #29242d; font: 600 clamp(24px, 4.4vw, 32px)/1.2 Geist, sans-serif; letter-spacing: -.02em; }
+.site-main h2 { margin: 40px 0 0; color: #29242d; font: 600 20px/28px Geist, sans-serif; letter-spacing: -.01em; }
+.site-main h3 { margin: 24px 0 0; color: var(--ink); font-size: 16px; font-weight: 600; line-height: 24px; }
+.site-main p, .site-main ul, .site-main dl { margin: 12px 0 0; }
+.site-main ul { padding-left: 20px; }
+.site-main li + li { margin-top: 8px; }
+.site-main a { color: var(--purple); font-weight: 600; overflow-wrap: anywhere; }
+.site-main strong { font-weight: 600; }
+.site-lead { color: var(--muted); font-size: 18px; line-height: 28px; }
+.site-dated { color: var(--muted); font-size: 14px; line-height: 20px; }
+
+/* Three short cards on the home page. */
+.site-main .site-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 16px 0 0; padding: 0; list-style: none; }
+.site-main .site-steps li { margin: 0; padding: 20px; border: 1px solid var(--line); border-radius: 16px; background: var(--fill1); }
+.site-steps img { display: block; width: 32px; height: 32px; }
+.site-main .site-steps h3 { margin-top: 12px; }
+.site-main .site-steps p { margin-top: 4px; color: var(--muted); font-size: 14px; line-height: 20px; }
+
+/* A name and what it is for, as in the list of permissions. */
+.site-terms { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); border: 1px solid var(--line); border-radius: 16px; background: var(--fill1); overflow: hidden; }
+.site-terms dt, .site-terms dd { margin: 0; padding: 12px 16px; border-top: 1px solid var(--fill3); overflow-wrap: anywhere; }
+.site-terms dt { font-weight: 600; }
+.site-terms dt:first-of-type, .site-terms dt:first-of-type + dd { border-top: 0; }
+
+.site-footer { border-top: 1px solid var(--border); }
+.site-footer ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  max-width: 680px;
+  margin: 0 auto;
+  padding: 20px;
+  list-style: none;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 20px;
+}
+.site-footer a { color: inherit; }
+
+@media (max-width: 760px) {
+  .site-main { padding: 18px 20px 54px; }
+}
+@media (max-width: 560px) {
+  .site-main .site-steps { grid-template-columns: minmax(0, 1fr); }
+  .site-terms { grid-template-columns: minmax(0, 1fr); }
+  .site-terms dd { border-top: 0; padding-top: 0; }
+}

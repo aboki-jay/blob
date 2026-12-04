@@ -33,10 +33,11 @@ export function Button({
   return <button type="button" className={`btn btn--${variant} ${block ? 'btn--block' : ''} ${className}`} {...props} />;
 }
 
-export function Avatar({ small }: { small?: boolean }) {
+/** A round badge of letters: "G" for a guest, or the initials of whoever is signed in. */
+export function Avatar({ small, letters = 'G' }: { small?: boolean; letters?: string }) {
   return (
     <span className={`avatar ${small ? 'avatar--sm' : ''}`} aria-hidden="true">
-      G
+      {letters}
     </span>
   );
 }

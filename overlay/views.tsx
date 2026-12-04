@@ -1,17 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { HistoryFilter, type HistoryTab } from './history-filter';
+import { ShareIcon, ShareSheet, type ShareActions, type ShareRecord } from './share';
 import laugh from '@/assets/icons/laugh.svg?raw';
+import check from '@/assets/icons/check.svg?raw';
+import googleMark from '@/assets/icons/google-g.png?inline';
 import { newId } from '@/lib/messages';
+import { ownRepliesIn } from '@/lib/share';
 import { hostLabel, type PageInfo } from '@/lib/page';
 import type { BlobData, Drafts, Thread } from '@/lib/types';
-import { send, useDraft } from './client';
+import { send, useDraft, type AccountControls } from './client';
 import type { SavePhase } from './components';
-import { byRecent, dayLabel, groupBySite, lastEvent, pageName, plural, shortTime, stamp } from './format';
+import { byRecent, dayLabel, groupBySite, initials, lastEvent, pageName, plural, shortTime, stamp } from './format';
 import { pageIcon, type Located } from './hooks';
 import { Avatar, Button, Icon, Notice, SiteCard, StorageNote, icons } from './ui';
 
 /* ---------- Welcome ---------- */
 
-export function Welcome({ onContinue }: { onContinue: () => void }) {
+export function Welcome({ onContinue, account }: { onContinue: () => void; account: AccountControls }) {
   return (
     <div className="pane pane--center">
       <div className="empty" style={{ width: 'min(304px, 100%)' }}>
@@ -32,14 +38,28 @@ export function Welcome({ onContinue }: { onContinue: () => void }) {
         <div className="stack gap8">
           <h1 className="welcome__title">Leave a thought right where it belongs.</h1>
           <p className="t12 muted">
-            Add comments to the websites you visit. Start as a guest to save your comments on this device.
+            {account.available
+              ? 'You can use your existing email address to create a Google Account, or continue as a guest.'
+              : 'Add comments to the websites you visit. Start as a guest to save your comments on this device.'}
           </p>
         </div>
         <div className="stack gap12" style={{ width: 'min(268px, 100%)' }}>
-          <Button block disabled title="Accounts are unavailable in the local guest version">Sign in</Button>
-          <Button variant="soft" block onClick={onContinue}>
+          {account.available ? (
+            <Button variant="outline" block disabled={account.busy} onClick={() => void account.signIn()}>
+              <img src={googleMark} width="18" height="18" alt="" />
+              Continue with Google
+            </Button>
+          ) : (
+            <Button block disabled title="Accounts are unavailable in the local guest version">Sign in</Button>
+          )}
+          <Button variant="soft" block disabled={account.busy} onClick={onContinue}>
             Continue as a Guest
           </Button>
+          {account.failed && (
+            <p className="t12 danger" role="alert">
+              Couldn’t sign in. Try again.
+            </p>
+          )}
         </div>
       </div>
     </div>
@@ -214,8 +234,6 @@ export function Activity({
 
 /* ---------- History: every website ---------- */
 
-export type HistoryTab = 'websites' | 'resolved';
-
 export function History({
   data,
   page,
@@ -236,34 +254,25 @@ export function History({
   onReopen: (threadId: string) => Promise<boolean>;
 }) {
   const now = new Date();
-  const sites = groupBySite(data);
+  const sites = groupBySite(data, thread => tab !== 'website' || thread.origin === page.origin);
   const resolved = Object.values(data.threads)
     .filter((t) => t.status === 'resolved')
     .sort((a, b) => (b.resolvedAt ?? b.updatedAt).localeCompare(a.resolvedAt ?? a.updatedAt));
-  const [filterOpen, setFilterOpen] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
 
   return (
     <div className="pane">
       <div className="history-head">
-        <button className="view-close" aria-label="Close history" onClick={onBack}><Icon svg={icons.x} /></button>
+        <button className="view-close" aria-label="Close history" data-tip-side="right" onClick={onBack}><Icon svg={icons.x} /></button>
         <h1 className="heading">History</h1>
-        <button className="filter-button" aria-expanded={filterOpen} onClick={() => setFilterOpen(!filterOpen)}>
-          <Icon svg={icons.filter} />{tab === 'resolved' ? 'Resolved' : 'Filter'}
-        </button>
+        <HistoryFilter value={tab} onChange={onTab} />
       </div>
-      {filterOpen && <div className="tabs" role="tablist" aria-label="History views">
-        {(['websites', 'resolved'] as const).map(value => <button key={value} role="tab" className="tab"
-          aria-selected={tab === value} onClick={() => { onTab(value); setFilterOpen(false); }}>
-          {value === 'websites' ? 'Websites' : 'Resolved'}
-        </button>)}
-      </div>}
-      {tab === 'websites' ? (
+      {tab !== 'resolved' ? (
         <>
           {sites.length === 0 ? (
             <EmptyState
-              title="No history yet"
-              body="Websites appear here once you leave a comment on them."
+              title={tab === 'website' ? 'No history for this website yet' : 'No history yet'}
+              body={tab === 'website' ? 'Comments you leave on this website appear here.' : 'Websites appear here once you leave a comment on them.'}
               action={
                 <Button block onClick={onAdd}>
                   Add a Blob
@@ -352,6 +361,9 @@ export function History({
 /* ---------- One conversation ---------- */
 
 export function ThreadView({
+  account,
+  shareRecord = { kind: 'local' },
+  shareActions,
   thread,
   data,
   page,
@@ -364,6 +376,9 @@ export function ThreadView({
   onReattach,
   onDeleted,
 }: {
+  account: AccountControls;
+  shareRecord?: ShareRecord;
+  shareActions?: ShareActions;
   thread: Thread;
   data: BlobData;
   page: PageInfo;
@@ -378,12 +393,28 @@ export function ThreadView({
 }) {
   const now = new Date();
   const record = data.pages[thread.pageKey];
+  const pageDetail = [record?.title, (record?.url || thread.pageKey).replace(/^https?:\/\//, '')].filter(Boolean).join(' · ');
+  const [sharePanel, setSharePanel] = useState<{ drawer: HTMLElement; fromPointer: boolean } | null>(null);
   const onThisPage = thread.pageKey === page.key;
   const unavailable = onThisPage && located?.status === 'unavailable';
   const [text, setText] = useDraft(`reply:${thread.id}`, drafts, loaded);
   const [phase, setPhase] = useState<SavePhase>('idle');
   const [emptyReply, setEmptyReply] = useState(false);
   const [action, setAction] = useState<{ failed?: string; confirmDelete?: boolean; busy?: boolean }>({});
+  const [moreOpen, setMoreOpen] = useState(false);
+  const more = useRef<HTMLDivElement>(null);
+  const moreTrigger = useRef<HTMLButtonElement>(null);
+  const deleteItem = useRef<HTMLButtonElement>(null);
+  const resolved = thread.status === 'resolved';
+  useEffect(() => {
+    if (!moreOpen) return;
+    deleteItem.current?.focus({ preventScroll: true });
+    const dismiss = (event: PointerEvent) => {
+      if (more.current && !event.composedPath().includes(more.current)) setMoreOpen(false);
+    };
+    document.addEventListener('pointerdown', dismiss, true);
+    return () => document.removeEventListener('pointerdown', dismiss, true);
+  }, [moreOpen]);
   const messageId = useRef(newId());
   const end = useRef<HTMLDivElement>(null);
   const replyBox = useRef<HTMLTextAreaElement>(null);
@@ -433,7 +464,44 @@ export function ThreadView({
         {backLabel}
       </button>
       <div className="thread-target">
-        <h1 className="clip" title={thread.anchor.label}>Pinned to “{thread.anchor.label}”</h1>
+        <div className="thread-heading">
+          <h1 title={thread.anchor.label}>Pinned to “{thread.anchor.label}”</h1>
+          <div className="thread-controls">
+            <button type="button" className="icon-btn thread-check" data-tip-side="left"
+              aria-label={resolved ? 'Reopen thread' : 'Resolve'} aria-pressed={resolved}
+              disabled={action.busy || action.confirmDelete}
+              onClick={() => run(resolved ? 'reopen the conversation' : 'resolve the conversation',
+                { type: 'thread/status', threadId: thread.id, status: resolved ? 'open' : 'resolved' })}>
+              <Icon svg={check} />
+            </button>
+            <Button variant="outline" className="thread-share" onClick={event => {
+              const drawer = event.currentTarget.closest<HTMLElement>('.drawer');
+              if (drawer) setSharePanel({ drawer, fromPointer: event.detail > 0 });
+            }}><ShareIcon />{shareRecord.kind === 'active' ? 'Shared' : 'Share'}</Button>
+            <div ref={more} className="thread-more"
+              onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setMoreOpen(false); }}
+              onKeyDown={event => {
+                if (moreOpen && event.key === 'Escape') {
+                  event.preventDefault(); event.stopPropagation();
+                  setMoreOpen(false); moreTrigger.current?.focus();
+                }
+              }}>
+              <button type="button" ref={moreTrigger} className="icon-btn thread-overflow" data-tip-side="left"
+                aria-label="More actions" aria-expanded={moreOpen} aria-haspopup="menu"
+                onKeyDown={event => { if (event.key === 'ArrowDown') { event.preventDefault(); setMoreOpen(true); } }}
+                onClick={() => setMoreOpen(!moreOpen)}>•••</button>
+              {moreOpen && <div role="menu" aria-label="Conversation actions" className="thread-menu">
+                <button role="menuitem" type="button" ref={deleteItem} onClick={() => {
+                  setMoreOpen(false); setAction({ confirmDelete: true });
+                }}>Delete conversation…</button>
+              </div>}
+            </div>
+          </div>
+        </div>
+        <p className="thread-page-detail clip" title={pageDetail}>{pageDetail}</p>
+        {onThisPage
+          ? !unavailable && <button className="link thread-location" type="button" onClick={onShow}>Show on page</button>
+          : <a className="link thread-location" href={record?.url ?? thread.pageKey} target="_blank" rel="noopener noreferrer">Open page</a>}
         <details><summary>Page details</summary>
           <p>{record?.title || hostLabel(thread.origin)}</p>
           <p>{hostLabel(thread.origin)} · {record?.label ?? ''}</p>
@@ -458,17 +526,17 @@ export function ThreadView({
         </>
       )}
 
-      <span className={`chip ${thread.status === 'resolved' ? '' : 'chip--neutral'}`}>
-        {thread.status === 'resolved' ? 'Resolved' : 'Open'} · Saved on this device
+      <span className={`chip ${shareRecord.kind === 'active' ? '' : 'chip--neutral'}`}>
+        {resolved ? 'Resolved' : 'Open'}{shareRecord.kind === 'active' ? '' : shareRecord.kind === 'ended' ? ' · No longer shared' : ' · Saved on this device'}
       </span>
 
-      <ul className="stack gap8" aria-label="Messages">
+      <ul className="stack thread-messages" aria-label="Messages">
         {thread.messages.map((message, index) => (
           <li key={message.id} className="message" hidden={index > 0 && !showReplies}>
             <div className="message__head">
-              <Avatar small />
+              <Avatar small letters={message.author ? initials(message.author.name) : account.account ? initials(account.account.name) : undefined} />
               <div className="stack gap4">
-                <span className="medium">You</span>
+                <span className="medium">{message.author ? message.author.name : 'You'}</span>
                 <span className="muted">
                   {stamp(message.createdAt, now)} · {index === 0 ? 'Comment' : 'Reply'}
                 </span>
@@ -476,7 +544,7 @@ export function ThreadView({
             </div>
             <p className="wrap">{message.body}</p>
             {thread.status === 'open' && <div className="message-tools">
-              <button type="button" disabled aria-label="Reactions unavailable" title="Reactions are unavailable"><Icon svg={laugh} /></button>
+              <button type="button" disabled aria-label="Reactions unavailable" data-tip-side="right"><Icon svg={laugh} /></button>
               <button type="button" onClick={() => replyBox.current?.focus()}>Reply</button>
             </div>}
             {index === 0 && count > 1 && <button type="button" className="thread-replies" aria-expanded={showReplies}
@@ -493,59 +561,8 @@ export function ThreadView({
         <Notice title="Resolved by you">The discussion stays in your activity and Resolved view.</Notice>
       )}
 
-      {action.failed && (
-        <Notice error title={`Couldn’t ${action.failed}`}>
-          Nothing was changed. Please try again.
-        </Notice>
-      )}
-
-      {action.confirmDelete ? (
-        <Notice error title="Delete this conversation?">
-          <div className="stack gap12">
-            <p>
-              This removes the comment{count > 1 ? ` and its ${count - 1} ${count === 2 ? 'reply' : 'replies'}` : ''} from this
-              device. It can’t be undone.
-            </p>
-            <div className="row">
-              <Button variant="danger" disabled={action.busy} onClick={() => run('delete the conversation', { type: 'thread/delete', threadId: thread.id }, onDeleted)}>
-                Delete conversation
-              </Button>
-              <Button variant="outline" onClick={() => setAction({})}>
-                Keep it
-              </Button>
-            </div>
-          </div>
-        </Notice>
-      ) : (
-        <div className="row">
-          {thread.status === 'open' ? (
-            <Button variant="soft" disabled={action.busy} onClick={() => run('resolve the conversation', { type: 'thread/status', threadId: thread.id, status: 'resolved' })}>
-              Resolve
-            </Button>
-          ) : (
-            <Button disabled={action.busy} onClick={() => run('reopen the conversation', { type: 'thread/status', threadId: thread.id, status: 'open' })}>
-              Reopen thread
-            </Button>
-          )}
-          {onThisPage ? (
-            !unavailable && (
-              <Button variant="outline" onClick={onShow}>
-                Show on page
-              </Button>
-            )
-          ) : (
-            <a className="btn btn--outline" href={record?.url ?? thread.pageKey} target="_blank" rel="noopener noreferrer">
-              Open page
-            </a>
-          )}
-          <Button variant="danger-text" onClick={() => setAction({ confirmDelete: true })}>
-            Delete
-          </Button>
-        </div>
-      )}
-
       {thread.status === 'open' && (
-        <div className="stack gap8" style={{ marginTop: 'auto' }}>
+        <div className="stack gap8">
           <div className="composer__entry reply-entry">
             <Avatar small />
             <textarea
@@ -553,7 +570,7 @@ export function ThreadView({
               rows={1}
               value={text}
               maxLength={5000}
-              placeholder="Add a comment"
+              placeholder="Reply…"
               aria-label="Reply"
               aria-invalid={emptyReply}
               onChange={(event) => {
@@ -567,8 +584,8 @@ export function ThreadView({
                 }
               }}
             />
-            <button className="send-arrow" aria-label={phase === 'failed' ? 'Try again' : 'Send reply'}
-              disabled={phase === 'saving'} onClick={() => void sendReply()}><Icon svg={icons.sendArrow} /></button>
+            <button className="send-arrow" data-tip-side="left" aria-label={phase === 'failed' ? 'Try again' : 'Send reply'}
+              disabled={phase === 'saving' || !text.trim()} onClick={() => void sendReply()}><Icon svg={icons.sendArrow} /></button>
           </div>
             <p className={phase === 'failed' || emptyReply ? 'danger t12' : 'sr-only'} role="status" aria-live="polite">
               {emptyReply
@@ -582,7 +599,37 @@ export function ThreadView({
 
         </div>
       )}
+      {action.failed && (
+        <Notice error title={`Couldn’t ${action.failed}`}>
+          Nothing was changed. Please try again.
+        </Notice>
+      )}
+
+      {action.confirmDelete && (
+        <Notice error title="Delete this conversation?">
+          <div className="stack gap12">
+            <p>
+              This removes the comment{count > 1 ? ` and its ${count - 1} ${count === 2 ? 'reply' : 'replies'}` : ''} from this
+              device. It can’t be undone.
+            </p>
+            <div className="row">
+              <Button variant="danger" disabled={action.busy} onClick={() => run('delete the conversation', { type: 'thread/delete', threadId: thread.id }, onDeleted)}>
+                Delete conversation
+              </Button>
+              <Button autoFocus variant="outline" onClick={() => { setAction({}); moreTrigger.current?.focus(); }}>
+                Keep it
+              </Button>
+            </div>
+          </div>
+        </Notice>
+      )}
+
       <div ref={end} />
+      {sharePanel && createPortal(
+        <ShareSheet account={account} record={shareRecord} actions={shareActions}
+          fromPointer={sharePanel.fromPointer}
+          ownReplies={ownRepliesIn(thread)} pageDetail={pageDetail} anchorLabel={thread.anchor.label}
+          onClose={() => setSharePanel(null)} />, sharePanel.drawer)}
     </div>
   );
 }

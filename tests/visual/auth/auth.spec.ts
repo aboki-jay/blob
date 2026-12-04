@@ -1,0 +1,82 @@
+import { expect, test } from '@playwright/test';
+
+test('email validation, send retry, changed address failure and Google cancellation', async ({ page }) => {
+  await page.goto('/');
+  const email = page.getByLabel('Email', { exact: true });
+  const send = page.getByRole('button', { name: 'Email me a code' });
+  const outcome = page.getByLabel('Request outcome');
+  await email.fill('jo@');
+  await email.press('Tab');
+  await expect(email).toHaveAttribute('aria-invalid', 'true');
+  await expect(send).toBeDisabled();
+  await email.fill('jo@example.com');
+  await outcome.selectOption('Send or resend fails');
+  await send.click();
+  await expect(page.getByRole('button', { name: 'Sending code…' })).toBeDisabled();
+  await expect(page.getByRole('alert')).toContainText('Couldn’t send your code');
+  await outcome.selectOption('Success');
+  await page.getByRole('button', { name: 'Try again' }).click();
+  const change = page.getByRole('button', { name: 'Change email' });
+  await change.click();
+  await expect(email).toHaveValue('jo@example.com');
+  await email.fill('new@example.com');
+  await outcome.selectOption('Send or resend fails');
+  await send.click();
+  await expect(page.getByRole('alert')).toContainText('Couldn’t send to this address');
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(page.getByText('j•••@example.com')).toBeVisible();
+  await page.getByRole('button', { name: 'Use another sign-in method' }).click();
+  await outcome.selectOption('Google cancelled');
+  await page.getByRole('button', { name: 'Continue with Google' }).click();
+  await expect(change).toBeVisible();
+  await expect(page.getByRole('button', { name: /Resend code in/ })).toBeDisabled();
+});
+
+test('partial entry, paste, interrupted verification and explicit retry', async ({ page }) => {
+  await page.goto('/');
+  await page.getByLabel('Start at').selectOption('Resume a code');
+  const otp = page.getByLabel('6-digit verification code');
+  await expect(otp).toHaveValue('');
+  await otp.fill('12');
+  await expect(page.getByRole('button', { name: /Resend code in/ })).toBeDisabled();
+  await page.getByLabel('Request outcome').selectOption('Verification interrupted');
+  await otp.evaluate(el => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', '428 679');
+    el.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }));
+  });
+  await expect(page.getByRole('status')).toHaveText('Verifying code…');
+  await expect(otp).toHaveValue('428679');
+  await expect(page.getByRole('alert')).toHaveText('Couldn’t confirm sign-in.');
+  await page.getByLabel('Request outcome').selectOption('Success');
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(page.locator('.chip__name')).toHaveText('Jo Rivers');
+  await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
+});
+
+test('incorrect and replaced codes, resend failures, expiry and attempt limits', async ({ page }) => {
+  await page.goto('/');
+  const start = page.getByLabel('Start at');
+  const outcome = page.getByLabel('Request outcome');
+  await start.selectOption('Ready to resend');
+  const otp = page.getByLabel('6-digit verification code');
+  await outcome.selectOption('Incorrect code');
+  await otp.fill('123456');
+  await expect(page.getByRole('alert')).toContainText('Check your most recent code');
+  await expect(otp).toHaveValue('');
+  await outcome.selectOption('Send or resend fails');
+  await page.getByRole('button', { name: 'Resend code', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('previous code still works');
+  await outcome.selectOption('Success');
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect(page.getByRole('status')).toContainText('Use the most recent code');
+  await outcome.selectOption('Fifth wrong attempt');
+  await otp.fill('123456');
+  await expect(page.getByRole('heading', { name: 'Too many attempts' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Send a new code in/ })).toBeDisabled();
+  await start.selectOption('Attempt limit · ready');
+  await expect(page.getByRole('button', { name: 'Send a new code', exact: true })).toBeEnabled();
+  await start.selectOption('Code expired');
+  await expect(page.getByRole('heading', { name: 'Your code has expired' })).toBeVisible();
+  await expect(otp).toHaveCount(0);
+});

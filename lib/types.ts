@@ -1,5 +1,5 @@
 /** Version of the stored data shape. Bump it and add a migration when the shape changes. */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 /**
  * The reactions a comment can be given. A fixed list, so nothing unexpected is
@@ -47,7 +47,38 @@ export interface Message {
    * order of REACTIONS. Left out when there are none. (Added in version 2.)
    */
   reactions?: Reaction[];
+  /**
+   * Set on a reply someone else wrote, brought back from a shared conversation.
+   * A message without one is the device owner's own. `carried` marks words
+   * the owner carried over from an earlier link. (Added in version 4.)
+   */
+  author?: { name: string; carried?: true };
 }
+
+/** The four choices under "Link expires". */
+export type ShareExpiry = 'never' | '7d' | '14d' | '30d';
+
+/**
+ * Where a conversation stands with sharing. `owner` is the account that
+ * shared it (the opaque reference the server gives each person for their own
+ * account), so another person signed in on the same device is not shown it.
+ * (Added in version 4.)
+ */
+export type ThreadShare =
+  /**
+   * An upload was started and its outcome is not yet known. `id` is the id
+   * the share will have, so the server can be asked whether it happened.
+   */
+  | { state: 'pending'; id: string; owner: string; expires: ShareExpiry; includeOthers: boolean; afterEnded: boolean; startedAt: number }
+  /**
+   * Shared now. Times are milliseconds since 1970, as the server gives them;
+   * `expiresAt` null means until stopped. `others` lists the messages in this
+   * link that other people wrote, as of the last look: replies kept on the
+   * device from an earlier link are not part of this one unless they are here.
+   */
+  | { state: 'active'; id: string; owner: string; url: string; expiresAt: number | null; createdAt: number; others?: string[] }
+  /** Was shared; the link no longer works. Sharing again makes a new link. */
+  | { state: 'ended'; owner: string; endedAt: number };
 
 export type ThreadStatus = 'open' | 'resolved';
 
@@ -67,6 +98,8 @@ export interface Thread {
   /** Time of the latest comment, reply, resolve or reopen. Lists sort by this. */
   updatedAt: string;
   resolvedAt?: string;
+  /** Absent for a conversation that has never been shared. */
+  share?: ThreadShare;
 }
 
 export interface PageRecord {
@@ -96,6 +129,46 @@ export interface BlobSettings {
   onboarded: boolean;
   /** Centre of the Blob button as fractions of the viewport. */
   blobPosition: { x: number; y: number } | null;
+}
+
+/**
+ * Who is signed in, as far as Blob's screens need to know. The session's
+ * secret is deliberately not part of this: it is stored apart, and only the
+ * background ever reads it.
+ */
+export interface AccountInfo {
+  /** The display name on the Blob account. */
+  name: string;
+  /** When the sign-in ends, in milliseconds since 1970. */
+  expiresAt: number;
+  /**
+   * The server's opaque reference for this account, the same every time this
+   * person signs in. Says whose a share is. Missing until the server supplies it.
+   */
+  ref?: string;
+}
+
+/** A sign-in code that has been emailed and is waiting to be typed in. All times are milliseconds since 1970. */
+export interface EmailChallenge {
+  /** The server's name for this request. */
+  id: string;
+  /** The address it went to, mostly hidden: "j•••@example.com". */
+  maskedEmail: string;
+  /** When the code stops working. */
+  expiresAt: number;
+  /** When another code may be asked for. */
+  resendAt: number;
+  /** True once five wrong codes have been tried. */
+  locked?: boolean;
+}
+
+/**
+ * A code request in progress, with the address it was sent to. Kept in the
+ * browser's memory only, and never the digits themselves.
+ */
+export interface PendingEmail {
+  challenge: EmailChallenge;
+  email: string;
 }
 
 /** Unsent text, keyed by `new:<pageKey>` or `reply:<threadId>`. */

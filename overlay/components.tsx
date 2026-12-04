@@ -7,8 +7,10 @@ import monitor from '@/assets/icons/monitor-cog.svg?raw';
 import navAvatarHead from '@/assets/icons/nav-avatar-head.svg?raw';
 import navAvatarBody from '@/assets/icons/nav-avatar-body.svg?raw';
 import navInbox from '@/assets/icons/nav-inbox.svg?raw';
-import { send } from './client';
+import logIn from '@/assets/icons/log-in.svg?raw';
+import { send, type AccountControls } from './client';
 import { Feedback } from './feedback';
+import { initials } from './format';
 import { Avatar, Icon, StorageNote, icons } from './ui';
 
 const viewport = () => ({ w: document.documentElement.clientWidth || innerWidth, h: innerHeight });
@@ -120,6 +122,7 @@ const themeIcons: Record<Theme, string> = { Dark: moon, Light: sun, System: moni
 
 export function Drawer({
   theme,
+  account,
   tag,
   section,
   onSection,
@@ -127,6 +130,8 @@ export function Drawer({
   children,
 }: {
   theme: Theme;
+  /** Who is signed in, and how to sign in or out. Left out where the drawer is only a frame for a comment. */
+  account?: AccountControls;
   tag?: Element | null;
   section: Section | null;
   onSection: (section: Section) => void;
@@ -141,6 +146,8 @@ export function Drawer({
     setThemeError(!result.ok);
   };
   const profile = useRef<HTMLDetailsElement>(null);
+  const who = account?.account ?? null;
+  const letters = who ? initials(who.name) : undefined;
   const navigate = (next: Section) => {
     setFeedback(false);
     if (profile.current) profile.current.open = false;
@@ -167,7 +174,7 @@ export function Drawer({
           <Icon svg={icons.mascot} />
           <span className="clip">{tag ? 'Comment' : 'Blob: Collaborative comment for webpage'}</span>
         </div>
-        <button type="button" className="drawer__close" aria-label="Close Blob" onClick={onClose}>
+        <button type="button" className="drawer__close" aria-label="Close Blob" data-tip-side="left" onClick={onClose}>
           <Icon svg={icons.x} />
         </button>
       </div>
@@ -178,7 +185,8 @@ export function Drawer({
             type="button"
             className="rail__history"
             aria-label="History"
-            title="History"
+            data-tip-side="left"
+            data-tip-text="Your history"
             aria-current={section === 'history' ? 'page' : undefined}
             disabled={section === null}
             onClick={() => navigate('history')}
@@ -191,7 +199,7 @@ export function Drawer({
               type="button"
               className="rail__item"
               aria-label="Comments on this website"
-              title="Comments on this website"
+              data-tip-side="left"
               aria-current={section === 'activity' ? 'page' : undefined}
               disabled={section === null}
               onClick={() => navigate('activity')}
@@ -204,7 +212,7 @@ export function Drawer({
               type="button"
               className="rail__item"
               aria-label="Private rooms are not available yet"
-              title="Private rooms are not available yet"
+              data-tip-side="left"
               aria-disabled="true"
             >
               <span>
@@ -213,9 +221,10 @@ export function Drawer({
             </button>
           </div>
           <details className="profile" ref={profile}>
-            <summary aria-label="Guest profile"><Avatar /></summary>
+            <summary aria-label={who ? `Profile: ${who.name}` : 'Guest profile'} data-tip-side="left" data-tip-text="Your profile"><Avatar letters={letters} /></summary>
             <div className="profile-menu">
-              <div className="profile-id"><Avatar small /><div><strong>Guest</strong><p>Stored on this device</p></div></div>
+              {/* Signing in does not move anything: comments are on this device either way. */}
+              <div className="profile-id"><Avatar small letters={letters} /><div className="profile-who"><strong className="clip">{who ? who.name : 'Guest'}</strong><p>{who ? 'Signed in · comments stay on this device' : 'Stored on this device'}</p></div></div>
               <details className="profile-settings"><summary><Icon svg={icons.settings} />Settings</summary><StorageNote /></details>
               <button onClick={() => { setFeedback(true); if (profile.current) profile.current.open = false; }}>
                 <Icon svg={icons.message} />Feedback
@@ -225,6 +234,17 @@ export function Drawer({
                   onClick={() => void chooseTheme(value)}><Icon svg={themeIcons[value]} />{value}</button>)}
               </div>
               {themeError && <p className="t12 danger" role="alert">Couldn’t save appearance. Please try again.</p>}
+              {who && (
+                <button className="profile-account" disabled={account?.busy} onClick={() => void account?.signOut()}>
+                  <Icon svg={logIn} className="icon--flip" />Sign out
+                </button>
+              )}
+              {!who && account?.available && (
+                <button className="profile-account" disabled={account.busy} onClick={() => void account.signIn()}>
+                  <Icon svg={logIn} />Sign in with Google
+                </button>
+              )}
+              {!who && account?.failed && <p className="t12 danger" role="alert">Couldn’t sign in. Try again.</p>}
             </div>
           </details>
         </nav>
@@ -375,8 +395,30 @@ export function Bar({ children, actions }: { children: ReactNode; actions: React
  * Guest navigation while choosing a comment location (Figma "Bottom navigation").
  * Collapsed, it shows icons only, and a pill naming whatever is pointed at or
  * focused appears just under the bar. Expanded, the names are written out.
+ *
+ * What it is given, for whoever shapes how it looks:
+ * - `account.account`: who is signed in (`{ name }`), or null for a guest.
+ * - `account.available`: false where this copy of Blob cannot sign in; the
+ *   Sign in control is then switched off, as before.
+ * - `account.signIn()`: opens Google's window. `account.busy` is true
+ *   meanwhile; `account.failed` is true after an attempt that did not work
+ *   (closing Google's window does not count).
+ * - `resolvedCount`: resolved conversations saved on this device, a real number.
+ * There is no Inbox yet (it is outside Milestone 2), so there is no Inbox count
+ * to give, and none must be shown.
  */
-export function GuestNav({ onExit, onResolved }: { onExit: () => void; onResolved: () => void }) {
+export function GuestNav({
+  onExit,
+  onResolved,
+  account,
+  resolvedCount,
+}: {
+  onExit: () => void;
+  onResolved: () => void;
+  account: AccountControls;
+  resolvedCount: number;
+}) {
+  const who = account.account;
   const [expanded, setExpanded] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const avatar = useRef<HTMLButtonElement>(null);
@@ -424,27 +466,44 @@ export function GuestNav({ onExit, onResolved }: { onExit: () => void; onResolve
         {expanded && 'Comment'}
         {tip('Comment')}
       </span>
-      <button className="nav-item nav-secondary" disabled aria-label="Inbox unavailable for guests">
+      <button className="nav-item nav-secondary" disabled aria-label={who ? 'Inbox is not available yet' : 'Inbox unavailable for guests'}>
         <Icon svg={navInbox} />
         {expanded && 'Inbox'}
-        {tip('Inbox unavailable for guests')}
+        {tip(who ? 'Inbox is not available yet' : 'Inbox unavailable for guests')}
       </button>
-      <button className="nav-item nav-secondary" aria-label="Resolved conversations" onClick={onResolved}>
+      <button className="nav-item nav-secondary" aria-label={who ? `Resolved conversations (${resolvedCount})` : 'Resolved conversations'} onClick={onResolved}>
         <Icon svg={icons.resolved} />
         {expanded && 'Resolved'}
+        {/* The signed-in design shows how many; the guest design does not. */}
+        {expanded && who && <span className="nav-count" aria-hidden="true">{resolvedCount}</span>}
         {tip('Resolved')}
       </button>
       <span className="nav-divider" aria-hidden="true" />
       <span className="nav-profile">
-        <button ref={avatar} type="button" className="nav-item nav-avatar" aria-label="Guest profile"
-          aria-expanded={profileOpen} onClick={() => setProfileOpen(!profileOpen)}>
-          <span className="nav-portrait" aria-hidden="true">
-            <Icon svg={navAvatarHead} />
-            <Icon svg={navAvatarBody} />
+        {who ? (
+          // Signed in: their initials. Nothing opens from here yet; signing out is in the drawer's profile menu.
+          <span className="nav-item nav-avatar nav-avatar--account" role="img" aria-label={`Signed in as ${who.name}`} tabIndex={0}>
+            <span className="nav-initials" aria-hidden="true">{initials(who.name)}</span>
+            {tip(who.name)}
           </span>
-          {!profileOpen && tip('Guest')}
-        </button>
-        {profileOpen && <button type="button" className="nav-sign-in" disabled>Sign in</button>}
+        ) : (
+          <>
+            <button ref={avatar} type="button" className="nav-item nav-avatar" aria-label="Guest profile"
+              aria-expanded={profileOpen} onClick={() => setProfileOpen(!profileOpen)}>
+              <span className="nav-portrait" aria-hidden="true">
+                <Icon svg={navAvatarHead} />
+                <Icon svg={navAvatarBody} />
+              </span>
+              {!profileOpen && tip('Guest')}
+            </button>
+            {profileOpen && (
+              <button type="button" className="nav-sign-in" disabled={!account.available || account.busy} onClick={() => void account.signIn()}>
+                Sign in
+              </button>
+            )}
+          </>
+        )}
+        {!who && account.failed && <span className="nav-note" role="alert">Couldn’t sign in. Try again.</span>}
       </span>
       <button className="nav-exit" onClick={onExit}>
         Exit

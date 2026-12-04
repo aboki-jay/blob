@@ -1,0 +1,34 @@
+// The two pictures in Blob's sign-in email. See README.md in this folder.
+//
+// Not the sharing server (worker/api). This holds no data, has no database and
+// no secrets, and does one thing: answer
+//   https://blob.davidokunlola.com/email/logo.png
+//   https://blob.davidokunlola.com/email/banner.png
+{
+  "name": "blob-email-assets",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-26",
+
+  // The pictures themselves. Every request goes through src/index.ts first,
+  // which serves only the two named files.
+  "assets": {
+    "directory": "../../docs/email/assets",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+
+  // Blob's own address. The first line makes the address exist; the second
+  // makes this Worker answer it rather than the portfolio's catch-all route.
+  // When the real sharing service is built (Milestone 2, step 4) it takes this
+  // address over and serves /email/ itself; this Worker is then deleted.
+  "routes": [
+    { "pattern": "blob.davidokunlola.com", "custom_domain": true },
+    { "pattern": "blob.davidokunlola.com/*", "zone_name": "davidokunlola.com" }
+  ],
+
+  // No workers.dev address (it would carry the Cloudflare account's name), no
+  // preview addresses, and no logs: who fetched a picture is not recorded.
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": false }
+}
