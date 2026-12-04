@@ -1,5 +1,6 @@
 import { defineConfig } from 'wxt';
 import { pagesAllowedToConnect } from './lib/connect';
+import { productionSettings } from './scripts/production-settings.mjs';
 
 // Blob asks for the minimum up front:
 // - activeTab + scripting: show Blob on the current tab after a toolbar click.
@@ -14,7 +15,7 @@ import { pagesAllowedToConnect } from './lib/connect';
 // that ID, so without this, sign-in would only work from one folder on one
 // machine. It is not a secret: its private half was never saved, and is not
 // needed. The Chrome Web Store assigns its own ID and does not accept this
-// field, so it must be left out of a build made for the store.
+// field, so the build made for the store (--mode store) leaves it out.
 const EXTENSION_KEY =
   'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA15RP7n6Do48viaTEs7AoOj+ti/8CJd46ZVcw4HwRcfgIb14gOp/hN2kAYY8U+p46rbmAJHxeplIztZvgZO4KTtlMWZyW/vXxa0Ef7c3qV7Gz5FN/WgiZqpBHlYhm1fb/rVNbcQ6NP565wW4PMW6wbuBFpGZulU1gd2JrxFujrpODvOmK/7uulik/lKGhhaPoQmSkpiyKXUF1D5XcvtPZYV2Jtt4Re8NHnu/s8/Kv1Xpn99crKxXP3Zr9kj1VwMuOA1nTaS2j8lcDrB59qoBMQVao8s9LAIdxqJpjP6uO+/a7zEa0KDj9237d1HOltgp9AHHOfbyBDRHHBKGp6pSstwIDAQAB';
 
@@ -23,7 +24,8 @@ const EXTENSION_KEY =
 // "Open on the page". Nothing in the extension listens yet. No other website
 // can do this, and it gives the page no access to comments or to any site.
 const connectable = (mode: string) => {
-  const matches = pagesAllowedToConnect((import.meta.env as Record<string, unknown>).WXT_API_URL, mode === 'e2e');
+  const apiUrl = mode === 'store' ? productionSettings().origin : (import.meta.env as Record<string, unknown>).WXT_API_URL;
+  const matches = pagesAllowedToConnect(apiUrl, mode === 'e2e');
   return matches.length ? { externally_connectable: { matches } } : {};
 };
 
@@ -31,11 +33,24 @@ export default defineConfig({
   modules: ['@wxt-dev/module-react'],
   // The build made for automated browser tests is marked as such, so it never
   // signs in to a real server even when .env.local names one (see lib/account.ts).
-  vite: ({ mode }) => ({ define: { __BLOB_TEST_BUILD__: JSON.stringify(mode === 'e2e') } }),
+  vite: ({ mode }) => {
+    // The build made for the Chrome Web Store (--mode store) takes the real
+    // service's address and Google client from the sharing server's own settings
+    // (worker/api/wrangler.jsonc), never from .env files: a developer's .env.local
+    // names the test copy, whose address must not end up in a public download.
+    // A setting that is still empty becomes 'none', which is neither an address
+    // nor a client, so signing in is switched off rather than borrowed from the test copy.
+    if (mode === 'store') {
+      const real = productionSettings();
+      process.env.WXT_API_URL = real.origin || 'none';
+      process.env.WXT_GOOGLE_CLIENT_ID = real.googleClientId || 'none';
+    }
+    return { define: { __BLOB_TEST_BUILD__: JSON.stringify(mode === 'e2e') } };
+  },
   manifest: ({ mode }) => ({
     name: 'Blob',
     description: 'Leave persistent comments on parts of any website. Comments stay on this device.',
-    key: EXTENSION_KEY,
+    ...(mode === 'store' ? {} : { key: EXTENSION_KEY }),
     permissions: ['activeTab', 'identity', 'scripting', 'storage'],
     optional_host_permissions: ['https://*/*', 'http://*/*'],
     // The e2e build may inject into the local fixture server without a toolbar

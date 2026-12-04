@@ -7,6 +7,7 @@
 // before it can be deployed.
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { GOOGLE_CLIENT_ID_SHAPE } from './production-settings.mjs';
 
 const path = fileURLToPath(new URL('../worker/api/wrangler.jsonc', import.meta.url));
 // The file has comments, which plain JSON does not allow. Remove whole-line ones.
@@ -59,6 +60,27 @@ for (const [where, vars] of [['the real service', config.vars], ['the test copy'
   if (vars && !/^[^<>]+ <[^<>@\s]+@[^<>@\s]+>$/.test(vars.OTP_FROM ?? '')) problems.push(`OTP_FROM for ${where} should read like "Blob <no-reply@example.com>".`);
 }
 
+// Google sign-in. The real service and the test copy each have their own
+// client, in separate Google projects: the test copy's lets in only a short
+// list of test accounts, and a server believes only the sign-ins Google made
+// for its own client. So the real service must never be given the test copy's.
+// It may be empty, which switches Google sign-in off there until the
+// maintainer has made the real one.
+const [realClient, testClient] = [config.vars?.GOOGLE_CLIENT_ID ?? '', test?.vars?.GOOGLE_CLIENT_ID ?? ''];
+if (typeof realClient !== 'string' || (realClient !== '' && !GOOGLE_CLIENT_ID_SHAPE.test(realClient))) {
+  problems.push('GOOGLE_CLIENT_ID for the real service is not a Google client id. It should end in .apps.googleusercontent.com, or be "" until there is one.');
+}
+if (typeof testClient !== 'string' || !GOOGLE_CLIENT_ID_SHAPE.test(testClient)) problems.push('GOOGLE_CLIENT_ID for the test copy is missing or is not a Google client id.');
+if (realClient && realClient === testClient) {
+  problems.push('The real service has the test copy\'s Google client (GOOGLE_CLIENT_ID). It needs its own, from its own Google project: the test copy\'s only lets test accounts in.');
+}
+for (const vars of [config.vars ?? {}, ...Object.values(config.env ?? {}).map((env) => env?.vars ?? {})]) {
+  if (Object.keys(vars).some((name) => /CLIENT_SECRET/i.test(name))) problems.push('A Google client secret is written in wrangler.jsonc. Blob uses none, anywhere.');
+}
+if (!source.includes("if (!env.GOOGLE_CLIENT_ID) return refuse('not-found');") || !source.includes('clientId: env.GOOGLE_CLIENT_ID')) {
+  problems.push('The server no longer refuses Google sign-in when it has no client, or no longer checks a sign-in against its own configured client.');
+}
+
 // The web page for recipients. The server itself must answer every address
 // except the page's own files: if Cloudflare served the page directly, it would
 // go out without the headers that keep a shared link's address private and the
@@ -101,4 +123,8 @@ if (problems.length) {
   for (const problem of problems) console.error(`  - ${problem}`);
   process.exit(1);
 }
-console.log('Worker check passed: the test-only sign-in is confined to the test copy; the email pictures Worker keeps no logs.');
+console.log(
+  `Worker check passed: the test-only sign-in is confined to the test copy; ${
+    realClient ? 'the real service has its own Google client, not the test copy\'s' : 'the real service has no Google client yet, so Google sign-in is off there'
+  }; the email pictures Worker keeps no logs.`,
+);

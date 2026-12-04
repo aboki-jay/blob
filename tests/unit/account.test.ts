@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { apiUrlForBuild, apiUrlFrom, createAccountService, type AccountDeps } from '@/lib/account';
+import { apiUrlForBuild, apiUrlFrom, createAccountService, googleClientIdFrom, type AccountDeps } from '@/lib/account';
 import { handleRequest, type HandlerDeps } from '@/lib/handler';
 import { parseRequest } from '@/lib/messages';
 import { createShareService } from '@/lib/share';
@@ -246,6 +246,44 @@ describe('the server address a build may use', () => {
     expect(apiUrlForBuild(address, false)).toBe(address);
     expect(apiUrlForBuild(address, true)).toBe('');
     expect(apiUrlForBuild(undefined, false)).toBe('');
+  });
+});
+
+describe('the Google client a build may use', () => {
+  const STAGING = '89981324590-rij6cnetp3e76gg8lt4ggft2345mjkhv.apps.googleusercontent.com';
+
+  it('accepts a Google client id, as Google writes them', () => {
+    expect(googleClientIdFrom(STAGING)).toBe(STAGING);
+    expect(googleClientIdFrom(`  ${STAGING}\n`)).toBe(STAGING);
+  });
+
+  it('refuses anything else, which leaves signing in switched off', () => {
+    // 'none' is what the build for the Chrome Web Store passes while the real service has no client yet.
+    for (const bad of ['', 'none', undefined, null, 42, 'client.apps.googleusercontent.com', `${STAGING}.evil.example`, `https://${STAGING}`, STAGING.replace('.apps.googleusercontent.com', '')]) {
+      expect(googleClientIdFrom(bad)).toBe('');
+    }
+    expect(apiUrlFrom('none')).toBe('');
+  });
+
+  it('with no client, a build makes no sign-in request and opens no Google window', async () => {
+    const { account, world } = setup({ apiUrl: 'https://blob.davidokunlola.com', clientId: googleClientIdFrom('none') });
+    expect((await account.status()).available).toBe(false);
+    await expect(account.signIn()).rejects.toMatchObject({ code: 'unavailable' });
+    expect(world.windows).toEqual([]);
+    expect(world.calls).toEqual([]);
+  });
+
+  it('asks Google with the build’s own client, returning to whatever ID the extension has', async () => {
+    // The copy from the Chrome Web Store has the ID the store gave it, not the fixed one used in development.
+    const storeRedirect = 'https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/';
+    const { account, world } = setup({ clientId: googleClientIdFrom(STAGING), redirectUrl: () => storeRedirect });
+    world.launch = async () => `${storeRedirect}#id_token=header.payload.signature`;
+    await account.signIn();
+    const asked = new URL(world.windows[0]!);
+    expect(asked.searchParams.get('client_id')).toBe(STAGING);
+    expect(asked.searchParams.get('redirect_uri')).toBe(storeRedirect);
+    expect(asked.searchParams.get('scope')).toBe('openid profile');
+    expect([...asked.searchParams.keys()]).not.toContain('client_secret');
   });
 });
 

@@ -58,6 +58,8 @@ No accounts, API keys or servers are needed.
 | `npm run test:e2e:harness` | The same browser tests with stand-in extension APIs, for machines where the above cannot start. |
 | `npm run screenshots` | Regenerates `docs/screenshots`. |
 | `npm run zip` | Packages the build as a zip. |
+| `npm run check:store` | Builds the copy for the Chrome Web Store into `.output/chrome-mv3-store` and checks it: no fixed ID, the real service's address and Google client, nothing of the test copy. |
+| `npm run zip:store` | Runs that check, then packages that copy as a zip for the store. |
 
 ## Privacy in one paragraph
 

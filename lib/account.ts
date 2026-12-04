@@ -33,8 +33,22 @@ const CODE_RESULTS: readonly CodeResult[] = ['accepted', 'incorrect', 'expired',
 /** A finished or abandoned code request is forgotten this long after its deadline. Until then the popup can say it has expired. */
 const PENDING_KEPT_MS = 60 * 60 * 1000;
 
-/** Blob's "Sign in with Google" client. Public by design; there is no client secret. */
-export const GOOGLE_CLIENT_ID = '89981324590-rij6cnetp3e76gg8lt4ggft2345mjkhv.apps.googleusercontent.com';
+/**
+ * Blob's "Sign in with Google" client for this copy of Blob, or '' for none.
+ * Public by design; there is no client secret.
+ *
+ * It comes from `WXT_GOOGLE_CLIENT_ID` at build time (see `.env.example`). The
+ * test copy and the real service each have their own client, in separate Google
+ * projects, and each sharing server believes only the notes Google made for its
+ * own. So a copy of Blob must be built with the client of the server it uses;
+ * with none, signing in is shown switched off.
+ */
+export function googleClientIdFrom(value: unknown): string {
+  const id = typeof value === 'string' ? value.trim() : '';
+  return /^[0-9]{6,}-[a-z0-9]{10,}\.apps\.googleusercontent\.com$/.test(id) ? id : '';
+}
+
+export const GOOGLE_CLIENT_ID = googleClientIdFrom((import.meta.env as Record<string, unknown>).WXT_GOOGLE_CLIENT_ID);
 
 const GOOGLE_AUTH = 'https://accounts.google.com/o/oauth2/v2/auth';
 

@@ -45,9 +45,15 @@
 
   "vars": {
     "PUBLIC_ORIGIN": "https://blob.davidokunlola.com",
-    // Blob's "Sign in with Google" client. A client id is public by design: it
-    // is also in the extension's code. No client secret is used anywhere.
-    "GOOGLE_CLIENT_ID": "89981324590-rij6cnetp3e76gg8lt4ggft2345mjkhv.apps.googleusercontent.com",
+    // The real service's own "Sign in with Google" client, from its own Google
+    // project: NOT the test copy's, which is limited to a few test accounts. The
+    // server believes only notes Google made for the client named here, so a
+    // sign-in meant for the test copy is refused. Empty until the maintainer has
+    // made the production client; while it is empty, the real service refuses
+    // Google sign-in altogether and the store build shows signing in switched
+    // off. A client id is public by design, and the store build of the extension
+    // reads it from here (npm run build:store). No client secret is used anywhere.
+    "GOOGLE_CLIENT_ID": "",
     // Who sign-in code emails come from. The domain is verified with Resend by
     // the maintainer. Not a secret; the sending key (RESEND_API_KEY) is, and is
     // set with `npx wrangler secret put RESEND_API_KEY`, never written here.
@@ -79,7 +85,9 @@
         // Lets tests sign in without Google. The server also refuses it at the
         // real service's address whatever this says (see src/index.ts).
         "TEST_SIGN_IN": "on",
-        // Settings are not inherited by the test copy, so the client id is repeated.
+        // The test copy's own Google client (the staging project, with its short
+        // list of test accounts). Builds for the test copy name the same one in
+        // .env.local as WXT_GOOGLE_CLIENT_ID.
         "GOOGLE_CLIENT_ID": "89981324590-rij6cnetp3e76gg8lt4ggft2345mjkhv.apps.googleusercontent.com",
         "OTP_FROM": "Blob <no-reply@auth.davidokunlola.com>"
       }

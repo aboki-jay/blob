@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
+import { GOOGLE_CLIENT_ID_SHAPE, productionSettings } from '../../scripts/production-settings.mjs';
 import { GoogleKeys, type GoogleKey } from '../../worker/api/src/google';
 import { START, createServer, share, type Server } from './api-helpers';
 
@@ -172,10 +173,63 @@ describe('notes that must not be believed', () => {
   });
 });
 
+describe('the test copy and the real service, each with its own Google client', () => {
+  // The two clients as they are configured: the test copy's is the staging
+  // project's, and the real service's is whatever worker/api/wrangler.jsonc
+  // holds (a made-up one here while it is still empty).
+  const settings = productionSettings();
+  const STAGING = settings.testGoogleClientId;
+  const REAL = settings.googleClientId || '123456789012-abcdefghijklmnopqrstuvwxyz012345.apps.googleusercontent.com';
+
+  function serverFor(clientId: string) {
+    const server = createServer({ GOOGLE_CLIENT_ID: clientId });
+    server.googleKeys = new GoogleKeys(async () => ({ keys: [google.publicKey], maxAgeMs: 3_600_000 }));
+    return server;
+  }
+  const accounts = (server: Server) => server.db.raw.prepare('SELECT COUNT(*) AS n FROM accounts').get();
+
+  it('are configured with two different clients', () => {
+    expect(STAGING).toMatch(GOOGLE_CLIENT_ID_SHAPE);
+    expect(REAL).toMatch(GOOGLE_CLIENT_ID_SHAPE);
+    expect(REAL).not.toBe(STAGING);
+  });
+
+  it('the real service refuses a genuine Google sign-in made for the test copy', async () => {
+    const real = serverFor(REAL);
+    // Signed by Google, in date, answering this very sign-in: everything is right except who it was made for.
+    const reply = await signIn(real, await google.sign(claims({ aud: STAGING })));
+    expect(reply.status).toBe(401);
+    expect(reply.body).toEqual({ ok: false, error: 'unauthorized' });
+    expect(accounts(real)).toEqual({ n: 0 });
+    // The same person, signing in through the real service's own client, gets in.
+    expect((await signIn(real, await google.sign(claims({ aud: REAL })))).status).toBe(200);
+  });
+
+  it('the test copy refuses a sign-in made for the real service', async () => {
+    const staging = serverFor(STAGING);
+    expect((await signIn(staging, await google.sign(claims({ aud: REAL })))).status).toBe(401);
+    expect(accounts(staging)).toEqual({ n: 0 });
+    expect((await signIn(staging, await google.sign(claims({ aud: STAGING })))).status).toBe(200);
+  });
+
+  it('a note made for both at once is refused by both', async () => {
+    const both = await google.sign(claims({ aud: [REAL, STAGING] }));
+    expect((await signIn(serverFor(REAL), both)).status).toBe(401);
+    expect((await signIn(serverFor(STAGING), both)).status).toBe(401);
+  });
+});
+
 describe('when something around Google sign-in is missing or failing', () => {
   it('does not exist where no client id is set', async () => {
     const server = createServer();
     expect((await signIn(server, await google.sign(claims()))).status).toBe(404);
+  });
+
+  it('does not exist where the client id is empty, as the real service’s is until its own is made', async () => {
+    const server = createServer({ GOOGLE_CLIENT_ID: '' });
+    // Not even a note with no audience, or an empty one, is looked at.
+    for (const aud of [CLIENT_ID, '', undefined]) expect((await signIn(server, await google.sign(claims({ aud })))).status).toBe(404);
+    expect(server.db.raw.prepare('SELECT COUNT(*) AS n FROM accounts').get()).toEqual({ n: 0 });
   });
 
   it('refuses everyone if the scrambling key is missing, rather than use a stand-in', async () => {

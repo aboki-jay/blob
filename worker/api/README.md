@@ -54,10 +54,10 @@ Every answer that describes the signed-in person's own account (`/me` and the th
 [src/google.ts](src/google.ts). The extension opens Google's sign-in window and sends back the signed note Google gives it. The server believes the note only if all of these hold:
 
 - Google signed it, checked against the public keys Google publishes. The keys are remembered between requests; a note naming a key not seen before causes one fresh look, at most once a minute.
-- It was made for Blob: its audience is `GOOGLE_CLIENT_ID`, set in `wrangler.jsonc`. A client id is public. There is no client secret.
+- It was made for this copy of the server: its audience is `GOOGLE_CLIENT_ID`, set in `wrangler.jsonc`. The test copy and the real service each have their own, from separate Google projects, so a sign-in made for one is refused by the other. `npm run check:worker` fails if the real service is given the test copy's. The real service's is `""` until the maintainer has made it, which switches Google sign-in off there. A client id is public. There is no client secret.
 - It has not expired, and it carries the one-time value (`nonce`) the extension made for this sign-in.
 
-Then Google's account number is scrambled with `FINGERPRINT_KEY` and looked up; the first time, an account is made with the name Google gave. The note itself is not stored. Without `GOOGLE_CLIENT_ID` the request does not exist (404). Without `FINGERPRINT_KEY` it refuses everyone, rather than scramble real identities with a stand-in key.
+Then Google's account number is scrambled with `FINGERPRINT_KEY` and looked up; the first time, an account is made with the name Google gave. The note itself is not stored. Without `GOOGLE_CLIENT_ID`, or with it empty, the request does not exist (404). Without `FINGERPRINT_KEY` it refuses everyone, rather than scramble real identities with a stand-in key.
 
 ## Signing in with an emailed code
 

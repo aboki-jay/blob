@@ -2,6 +2,42 @@
 
 Last updated: 4 December 2026
 
+## 4 December 2026 — Google sign-in made ready for the Chrome Web Store release
+
+Asked for by the maintainer. **Nothing is deployed, nothing is published, and the real Google client does not exist yet**: making it is the maintainer's step in the Google Cloud Console, and the release cannot sign anyone in until it is filled in (see "What the maintainer does" below).
+
+**Decided by the maintainer.** The test copy keeps the Google project it has (the staging project, with its two test accounts). The real service gets a **separate Google project** with its own client. This replaces the 28 November note that the store's address would be added to the one client as a second return address.
+
+**What changed.**
+
+- **The extension no longer has a Google client written into it.** `lib/account.ts` reads it at build time from `WXT_GOOGLE_CLIENT_ID`, beside `WXT_API_URL` (see `.env.example`). Anything that is not shaped like a Google client id counts as none, and with none signing in is shown switched off and no request is made. **A developer's `.env.local` now needs that second line** to keep signing in against the test copy; it was added on this machine.
+- **Each server has its own client.** In `worker/api/wrangler.jsonc` the test copy keeps the staging client, and the real service's `GOOGLE_CLIENT_ID` is now `""`. While it is empty the real service refuses Google sign-in altogether (404), in the extension's route and both halves of the web page's. The server's checking code did not change: it already believed only a note made for the one client it is configured with.
+- **A build for the store: `npm run build:store`** (`wxt build --mode store`, into `.output/chrome-mv3-store`). It leaves the manifest `key` out, because the store assigns the ID. It takes the address and the Google client from the real service's own settings in `worker/api/wrangler.jsonc` (read by `scripts/production-settings.mjs`), **never from `.env.local`**, so the test copy's address cannot reach a public download. A setting that is still empty switches signing in off in that build rather than borrowing the test copy's.
+- **`npm run check:store`** builds it and then checks the result (`scripts/check-manifest.mjs store`): the same four permissions; no `key`; only the real service's page may message the extension; no `workers.dev` address and no staging client anywhere in the built files; the real address, and the real client once there is one, are in them. It says in capitals when signing in is switched off. **`npm run zip:store`** runs that check and then writes `.output/blob-0.1.0-chrome-store.zip`.
+- **`npm run check:worker`** now also fails if the real service is given the test copy's client, if either client is not shaped like one, if a client secret appears in the configuration, or if the server stops refusing Google sign-in without a client.
+- The scopes are unchanged (`openid profile`), and there is still no client secret anywhere.
+
+**Verified, all on this machine, 4 December.**
+
+- `npm run check` passed: typecheck, 311 unit tests, build, manifest check, Worker check.
+- New unit tests. Server (`tests/unit/api-google.test.ts`, `tests/unit/api-web.test.ts`), with the tests playing Google's part: a server set up with the real service's client refuses a genuine, in-date Google note made for the staging client (401, no account made) and accepts one made for its own; the test copy refuses one made for the real client; a note made for both is refused by both; the web page's route sends the browser to Google with the server's own client and refuses a note made for another; with an empty client neither route exists. Extension (`tests/unit/account.test.ts`): what counts as a client id; with none, no Google window opens and no request is made; the return address follows whatever ID the extension has, and no secret is sent.
+- **These tests fail when the check is removed**: with the server's "made for my client" line switched off, 5 tests failed (the 4 new server ones and the older "made for another app"); it was then put back.
+- `npm run check:store` passed, reporting signing in switched off (correct while the real client is empty). `npm run zip:store` made the zip; unzipped, it has no `key`, no `workers.dev` address and no staging client.
+- **The new checks fail when they should**, tried by temporarily changing the settings and putting them back: the real service given the staging client → Worker check fails; given text that is not a client id → fails; given a made-up client of its own → passes, and the store build then contains that client and neither the staging one nor a `workers.dev` address; the ordinary build put where the store build goes → store check fails on six counts.
+- The ordinary build from this machine's `.env.local` still contains the staging client, so the test copy keeps working as before.
+- `npm run test:e2e:harness` (stand-in extension APIs): 49 passed, 1 skipped. `npm run test:recipient`: 20 passed. The real-extension run was not repeated.
+
+**Not verified, and cannot be here.** Nothing was tried against Google, the Chrome Web Store, or a deployed server. Whether the store accepts the zip, and whether a real person can sign in with the real client, are the maintainer's live test.
+
+**What the maintainer does** (Claude gives the Google Cloud Console steps one at a time in the conversation):
+
+1. Upload the draft zip (`npm run zip:store`) to the Chrome Web Store as a draft, unpublished, and note the **Item ID** it is given. That ID is the released extension's ID.
+2. Make the production Google project and its client (type "Web application"), with two return addresses: `https://<Item ID>.chromiumapp.org/` for the extension, and `https://blob.davidokunlola.com/auth/google` for the shared-link page (the live address, to be confirmed). Audience External; publish it to "In production"; complete brand verification if Google asks.
+3. Give Claude the new client id (it is public). It goes in `worker/api/wrangler.jsonc` as the real service's `GOOGLE_CLIENT_ID`; `npm run check` and `npm run check:store` are run again, and the zip is rebuilt. **The draft zip made today must be replaced by that one before release**: today's has signing in switched off.
+4. Deploy the real service (it also still needs its database, `FINGERPRINT_KEY` and `RESEND_API_KEY`, as the test copy did), upload the rebuilt zip, and do the live test: sign in from the popup and from a shared link with a Google account that is not on the staging list.
+
+**Also in `.output/`:** `blob-0.1.0-store-draft.zip`, made at 11:46 today by someone other than Claude, before this work. It has no `key` and no server address (so no signing in), and it contains the staging client id (public, and harmless without an address). It is fine for getting an Item ID; it is not the release.
+
 ## 4 December 2026 — handoff to Claude for the conversation drawer commit
 
 The maintainer chose option B. The checkmark beside the pinned title resolves or reopens a thread in one click. **Share** reads **Shared** for an active link and opens the existing share panel. **Show on page** or **Open page** sits beside the website details. **More actions → Delete conversation** keeps the confirmation step. The reply arrow stays disabled until the draft contains text.
@@ -404,7 +440,7 @@ Known gaps, on purpose:
   - What the signed-in avatar does when pressed is not in the frame; today it does nothing, and signing out is in the drawer's profile menu and the popup.
 - Comments still show the guest "G" beside them when signed in, because they are still local guest comments.
 - Changing the display name, the Google photo and deleting the account are step 6. Until then PRIVACY.md says to write to the project to have a server account deleted.
-- A build for the Chrome Web Store must leave the manifest `key` out. Nothing does that yet, because publishing is not in scope.
+- A build for the Chrome Web Store must leave the manifest `key` out. `npm run build:store` does that since 4 December 2026 (see the top of this file). Publishing is still the maintainer's step.
 
 ## Milestone 2, step 7: signing in by emailed code (popup)
 

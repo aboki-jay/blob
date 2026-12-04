@@ -269,8 +269,35 @@ describe('Google sign-in on the web page', () => {
     expect(jar).toEqual({});
   });
 
+  it('sends the browser to Google with this server’s own client, and refuses a note made for another server’s', async () => {
+    // Two copies of the server, as the test copy and the real service are: each with its own Google client.
+    const REAL = '123456789012-abcdefghijklmnopqrstuvwxyz012345.apps.googleusercontent.com';
+    const STAGING = '210987654321-zyxwvutsrqponmlkjihgfedcba543210.apps.googleusercontent.com';
+    const real = setup({ GOOGLE_CLIENT_ID: REAL });
+    const jar: Jar = {};
+    const { address, nonce, state } = await start(real, jar);
+    expect(address.searchParams.get('client_id')).toBe(REAL);
+    expect(address.searchParams.get('redirect_uri')).toBe(`${HOST}/auth/google`);
+
+    // Google's genuine note for this very sign-in, but made for the other copy's client.
+    const forStaging = await google.sign(claims(nonce, { aud: STAGING }));
+    const refused = await web(real, 'POST', '/api/v1/web/sign-in/google', { jar, body: { idToken: forStaging, state } });
+    expect([refused.status, refused.body.error, refused.cookies.blob_session]).toEqual([401, 'unauthorized', undefined]);
+    expect(real.db.raw.prepare('SELECT COUNT(*) AS n FROM accounts').get()).toEqual({ n: 0 });
+
+    // Made for this server's own client, it is believed.
+    const again: Jar = {};
+    const second = await start(real, again);
+    const own = await web(real, 'POST', '/api/v1/web/sign-in/google', { jar: again, body: { idToken: await google.sign(claims(second.nonce, { aud: REAL })), state: second.state } });
+    expect(own.status).toBe(200);
+  });
+
   it('does not exist without a Google client, or for the extension', async () => {
     expect((await web(setup({ GOOGLE_CLIENT_ID: undefined }), 'POST', '/api/v1/web/sign-in/google/start', { body: {} })).status).toBe(404);
+    // Empty, as the real service's is until its own client is made: neither half exists.
+    const empty = setup({ GOOGLE_CLIENT_ID: '' });
+    expect((await web(empty, 'POST', '/api/v1/web/sign-in/google/start', { body: {} })).status).toBe(404);
+    expect((await web(empty, 'POST', '/api/v1/web/sign-in/google', { body: { idToken: 'x', state: 'y' } })).status).toBe(404);
     // The extension has its own way of starting; this address is the web page's alone.
     expect((await setup().call('POST', '/sign-in/google/start', { body: {} })).status).toBe(401);
   });
