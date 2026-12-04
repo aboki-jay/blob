@@ -287,7 +287,25 @@ test('guest journey: comment, reload, reply, resolve, reopen', async ({ page, dr
   await expect(drawer(page).locator('.message')).toHaveCount(3);
 
   // Resolve: the pin goes, the conversation stays and is listed under Resolved.
-  await page.getByRole('button', { name: 'Resolve', exact: true }).click();
+  const resolve = drawer(page).getByRole('button', { name: 'Resolve', exact: true });
+  const offsets = await resolve.evaluate(button => {
+    const center = (el: Element) => {
+      const box = el.getBoundingClientRect();
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    };
+    const control = center(button);
+    const icon = center(button.querySelector('svg')!);
+    const title = center(button.closest('.thread-heading')!.querySelector('h1')!);
+    return [icon.x - control.x, icon.y - control.y, title.y - control.y];
+  });
+  for (const offset of offsets) expect(Math.abs(offset)).toBeLessThan(0.5);
+  await resolve.click();
+  await expect(drawer(page)).toContainText('Resolved by you');
+  const reopen = drawer(page).getByRole('button', { name: 'Reopen thread' });
+  await expect(reopen).toHaveAttribute('aria-pressed', 'true');
+  await reopen.press('Enter');
+  await expect(drawer(page).getByRole('button', { name: 'Send reply' })).toBeDisabled();
+  await drawer(page).getByRole('button', { name: 'Resolve', exact: true }).press('Enter');
   await expect(drawer(page)).toContainText('Resolved by you');
   await expect(pins(page)).toHaveCount(0);
   await page.getByRole('button', { name: 'Back to activity' }).click();
@@ -1030,12 +1048,23 @@ test('deleting asks first, then removes the conversation and its replies', async
   await page.getByRole('button', { name: /A reply/ }).click();
   await expect(drawer(page).locator('.message')).toHaveCount(2);
 
-  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.setViewportSize({ width: 320, height: 740 });
+  const more = drawer(page).getByRole('button', { name: 'More actions' });
+  await more.press('ArrowDown');
+  const deleteItem = drawer(page).getByRole('menuitem', { name: 'Delete conversation…' });
+  await expect(deleteItem).toBeFocused();
+  await expect(deleteItem).toBeInViewport({ ratio: 1 });
+  await deleteItem.press('Escape');
+  await expect(more).toBeFocused();
+  await expect(deleteItem).toHaveCount(0);
+  await drawer(page).getByRole('button', { name: 'More actions' }).click();
+  await drawer(page).getByRole('menuitem', { name: 'Delete conversation…' }).click();
   await expect(drawer(page)).toContainText('This removes the comment and its 1 reply from this device.');
   await page.getByRole('button', { name: 'Keep it' }).click();
   expect(await threads(driver, page)).toHaveLength(1);
 
-  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await drawer(page).getByRole('button', { name: 'More actions' }).click();
+  await drawer(page).getByRole('menuitem', { name: 'Delete conversation…' }).click();
   await page.getByRole('button', { name: 'Delete conversation' }).click();
   await expect(drawer(page)).toContainText('No Blobs on this website yet');
   await expect(pins(page)).toHaveCount(0);
@@ -2149,7 +2178,7 @@ async function openConversation(page: Page, text: string) {
   await expect(drawer(page).locator('.message').first()).toContainText(text);
 }
 
-const shareButton = (page: Page) => drawer(page).getByRole('button', { name: 'Share', exact: true });
+const shareButton = (page: Page) => drawer(page).getByRole('button', { name: /^Shared?$/ });
 const sheet = (page: Page) => page.locator('blob-overlay .share-sheet');
 const sheetButton = (page: Page, name: string) => sheet(page).getByRole('button', { name, exact: true });
 
@@ -2182,7 +2211,7 @@ test('sharing: share and copy, Keep sharing, a reload, Stop sharing and Share ag
   await expect(sheetButton(page, 'Copied')).toBeVisible();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(made!.url);
   expect(made!.expiresAt).toBe(made!.createdAt + 14 * DAY_MS);
-  await expect(drawer(page).getByText('Open · Shared', { exact: true })).toBeVisible();
+  await expect(drawer(page).getByRole('button', { name: 'Shared', exact: true })).toBeVisible();
   const grace = await sharing.recipient('Grace Hopper');
   const read = await grace.open(made!.url);
   expect(read.body.messages.map((m: any) => [m.body, m.author.name])).toEqual([['Shared from the drawer', 'Ada Lovelace']]);
@@ -2203,7 +2232,7 @@ test('sharing: share and copy, Keep sharing, a reload, Stop sharing and Share ag
   await driver.reload(page);
   await blob(page).click();
   await openConversation(page, 'Shared from the drawer');
-  await expect(drawer(page).getByText('Open · Shared', { exact: true })).toBeVisible();
+  await expect(drawer(page).getByRole('button', { name: 'Shared', exact: true })).toBeVisible();
   await expect(drawer(page).locator('.message')).toHaveCount(2);
   await expect(drawer(page).locator('.message').nth(1)).toContainText('Grace Hopper');
   await expect(drawer(page).locator('.message').nth(1)).toContainText('A reply from Grace');
@@ -2293,7 +2322,7 @@ test('sharing: a lost answer is settled by asking the server, and a refused copy
   await drawer(page).getByRole('button', { name: 'Close Blob' }).click();
   await expect(drawer(page)).toBeHidden();
   await blob(page).click();
-  await expect(drawer(page).getByText('Open · Shared', { exact: true })).toBeVisible();
+  await expect(drawer(page).getByRole('button', { name: 'Shared', exact: true })).toBeVisible();
   expect(sharing.shares()).toHaveLength(2);
   expect(sharing.uploads()).toBe(2);
   await shareButton(page).click();
@@ -2381,7 +2410,7 @@ test('sharing: a first name, Change name, expiry at the deadline, and another pe
   await page.getByRole('button', { name: 'Back to activity' }).click();
   await openConversation(page, 'First conversation');
   await expect(drawer(page).locator('.message')).toHaveCount(2);
-  await expect(drawer(page).getByText('Open · Shared', { exact: true })).toBeVisible();
+  await expect(drawer(page).getByRole('button', { name: 'Shared', exact: true })).toBeVisible();
   sharing.setTime(made!.expiresAt!);
   expect((await grace.open(made!.url)).status).toBe(410);
   // Reopening the drawer learns it has ended. The conversation, and the reply that came in, stay on the device.

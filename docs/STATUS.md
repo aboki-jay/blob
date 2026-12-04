@@ -2,6 +2,18 @@
 
 Last updated: 4 December 2026
 
+## 4 December 2026 — handoff to Claude for the conversation drawer commit
+
+The maintainer chose option B. The checkmark beside the pinned title resolves or reopens a thread in one click. **Share** reads **Shared** for an active link and opens the existing share panel. **Show on page** or **Open page** sits beside the website details. **More actions → Delete conversation** keeps the confirmation step. The reply arrow stays disabled until the draft contains text.
+
+Resolve and More use Blob’s shared 32 px icon-button styling. Resolve uses the bundled Figma check through `Icon`, and Share uses the shared outline `Button`. Removing the title’s bottom margin corrected a 2 px vertical offset. Right-aligning the controls when the header wraps keeps the delete menu visible at 320 px.
+
+**Verified locally.** The three sharing flows passed in the Chromium extension harness after the actions moved. After the alignment fix, `npm run check` passed (301 unit tests), and the guest journey and deletion browser tests passed again. Those tests cover checkmark centering, one-click resolve/reopen, keyboard access, Escape and focus return, narrow-width menu visibility, and delete confirmation.
+
+**Commit scope.** The drawer changes are in `overlay/views.tsx`, `overlay/share.css`, `tests/e2e/blob.spec.ts`, and this handoff section of `docs/STATUS.md`. The same status file also contains pending recipient-page work. Suggested commit message: `Refine conversation drawer actions and align the resolve checkmark`.
+
+**Committed by Claude, 4 December**, under that message, as its own commit after the recipient-page one. Run first on the two together, on this machine: `npm run check` passed (301 unit tests, build, manifest check, Worker check); `npm run test:recipient`, 20 passed; `npm run test:e2e:harness` (stand-in extension APIs), 49 passed and 1 skipped. The real-extension run was not repeated. Not pushed.
+
 **Milestone 2, step 4 — a shared link now opens to the conversation (4 December 2026). Not deployed.** The sign-in screen Codex built in `web/recipient/` is connected. The sharing server serves it at `/t/<code>`; Google and the emailed code sign people in on the web; a signed-in reader is shown the conversation, or "This conversation is no longer shared." It passed its automated tests with stand-ins and a run by hand against the server on this machine. **It has not been tried with real Google, a real email or the test copy**, and replying on the web page is not built. Details in the step 4 section. Since then, also on 4 December: the manifest line that will let Blob's own web page hand a reader over to the extension is in (it does nothing until step 5), and the conversation view was redrawn from Mobbin references and Blob's own comment card; see the first section below.
 
 ## 4 December 2026 — after step 4: the manifest line for "Open on the page", and the conversation view redrawn

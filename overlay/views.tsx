@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { HistoryFilter, type HistoryTab } from './history-filter';
 import { ShareIcon, ShareSheet, type ShareActions, type ShareRecord } from './share';
 import laugh from '@/assets/icons/laugh.svg?raw';
+import check from '@/assets/icons/check.svg?raw';
 import googleMark from '@/assets/icons/google-g.png?inline';
 import { newId } from '@/lib/messages';
 import { ownRepliesIn } from '@/lib/share';
@@ -400,6 +401,20 @@ export function ThreadView({
   const [phase, setPhase] = useState<SavePhase>('idle');
   const [emptyReply, setEmptyReply] = useState(false);
   const [action, setAction] = useState<{ failed?: string; confirmDelete?: boolean; busy?: boolean }>({});
+  const [moreOpen, setMoreOpen] = useState(false);
+  const more = useRef<HTMLDivElement>(null);
+  const moreTrigger = useRef<HTMLButtonElement>(null);
+  const deleteItem = useRef<HTMLButtonElement>(null);
+  const resolved = thread.status === 'resolved';
+  useEffect(() => {
+    if (!moreOpen) return;
+    deleteItem.current?.focus({ preventScroll: true });
+    const dismiss = (event: PointerEvent) => {
+      if (more.current && !event.composedPath().includes(more.current)) setMoreOpen(false);
+    };
+    document.addEventListener('pointerdown', dismiss, true);
+    return () => document.removeEventListener('pointerdown', dismiss, true);
+  }, [moreOpen]);
   const messageId = useRef(newId());
   const end = useRef<HTMLDivElement>(null);
   const replyBox = useRef<HTMLTextAreaElement>(null);
@@ -449,8 +464,44 @@ export function ThreadView({
         {backLabel}
       </button>
       <div className="thread-target">
-        <h1 className="clip" title={thread.anchor.label}>Pinned to “{thread.anchor.label}”</h1>
+        <div className="thread-heading">
+          <h1 title={thread.anchor.label}>Pinned to “{thread.anchor.label}”</h1>
+          <div className="thread-controls">
+            <button type="button" className="icon-btn thread-check" data-tip-side="left"
+              aria-label={resolved ? 'Reopen thread' : 'Resolve'} aria-pressed={resolved}
+              disabled={action.busy || action.confirmDelete}
+              onClick={() => run(resolved ? 'reopen the conversation' : 'resolve the conversation',
+                { type: 'thread/status', threadId: thread.id, status: resolved ? 'open' : 'resolved' })}>
+              <Icon svg={check} />
+            </button>
+            <Button variant="outline" className="thread-share" onClick={event => {
+              const drawer = event.currentTarget.closest<HTMLElement>('.drawer');
+              if (drawer) setSharePanel({ drawer, fromPointer: event.detail > 0 });
+            }}><ShareIcon />{shareRecord.kind === 'active' ? 'Shared' : 'Share'}</Button>
+            <div ref={more} className="thread-more"
+              onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setMoreOpen(false); }}
+              onKeyDown={event => {
+                if (moreOpen && event.key === 'Escape') {
+                  event.preventDefault(); event.stopPropagation();
+                  setMoreOpen(false); moreTrigger.current?.focus();
+                }
+              }}>
+              <button type="button" ref={moreTrigger} className="icon-btn thread-overflow" data-tip-side="left"
+                aria-label="More actions" aria-expanded={moreOpen} aria-haspopup="menu"
+                onKeyDown={event => { if (event.key === 'ArrowDown') { event.preventDefault(); setMoreOpen(true); } }}
+                onClick={() => setMoreOpen(!moreOpen)}>•••</button>
+              {moreOpen && <div role="menu" aria-label="Conversation actions" className="thread-menu">
+                <button role="menuitem" type="button" ref={deleteItem} onClick={() => {
+                  setMoreOpen(false); setAction({ confirmDelete: true });
+                }}>Delete conversation…</button>
+              </div>}
+            </div>
+          </div>
+        </div>
         <p className="thread-page-detail clip" title={pageDetail}>{pageDetail}</p>
+        {onThisPage
+          ? !unavailable && <button className="link thread-location" type="button" onClick={onShow}>Show on page</button>
+          : <a className="link thread-location" href={record?.url ?? thread.pageKey} target="_blank" rel="noopener noreferrer">Open page</a>}
         <details><summary>Page details</summary>
           <p>{record?.title || hostLabel(thread.origin)}</p>
           <p>{hostLabel(thread.origin)} · {record?.label ?? ''}</p>
@@ -476,7 +527,7 @@ export function ThreadView({
       )}
 
       <span className={`chip ${shareRecord.kind === 'active' ? '' : 'chip--neutral'}`}>
-        {thread.status === 'resolved' ? 'Resolved' : 'Open'} · {shareRecord.kind === 'active' ? 'Shared' : shareRecord.kind === 'ended' ? 'No longer shared' : 'Saved on this device'}
+        {resolved ? 'Resolved' : 'Open'}{shareRecord.kind === 'active' ? '' : shareRecord.kind === 'ended' ? ' · No longer shared' : ' · Saved on this device'}
       </span>
 
       <ul className="stack thread-messages" aria-label="Messages">
@@ -534,7 +585,7 @@ export function ThreadView({
               }}
             />
             <button className="send-arrow" data-tip-side="left" aria-label={phase === 'failed' ? 'Try again' : 'Send reply'}
-              disabled={phase === 'saving'} onClick={() => void sendReply()}><Icon svg={icons.sendArrow} /></button>
+              disabled={phase === 'saving' || !text.trim()} onClick={() => void sendReply()}><Icon svg={icons.sendArrow} /></button>
           </div>
             <p className={phase === 'failed' || emptyReply ? 'danger t12' : 'sr-only'} role="status" aria-live="polite">
               {emptyReply
@@ -554,7 +605,7 @@ export function ThreadView({
         </Notice>
       )}
 
-      {action.confirmDelete ? (
+      {action.confirmDelete && (
         <Notice error title="Delete this conversation?">
           <div className="stack gap12">
             <p>
@@ -565,42 +616,12 @@ export function ThreadView({
               <Button variant="danger" disabled={action.busy} onClick={() => run('delete the conversation', { type: 'thread/delete', threadId: thread.id }, onDeleted)}>
                 Delete conversation
               </Button>
-              <Button variant="outline" onClick={() => setAction({})}>
+              <Button autoFocus variant="outline" onClick={() => { setAction({}); moreTrigger.current?.focus(); }}>
                 Keep it
               </Button>
             </div>
           </div>
         </Notice>
-      ) : (
-        <div className="row thread-actions">
-          <Button onClick={event => {
-            const drawer = event.currentTarget.closest<HTMLElement>('.drawer');
-            if (drawer) setSharePanel({ drawer, fromPointer: event.detail > 0 });
-          }}><ShareIcon />Share</Button>
-          {thread.status === 'open' ? (
-            <Button variant="soft" disabled={action.busy} onClick={() => run('resolve the conversation', { type: 'thread/status', threadId: thread.id, status: 'resolved' })}>
-              Resolve
-            </Button>
-          ) : (
-            <Button disabled={action.busy} onClick={() => run('reopen the conversation', { type: 'thread/status', threadId: thread.id, status: 'open' })}>
-              Reopen thread
-            </Button>
-          )}
-          {onThisPage ? (
-            !unavailable && (
-              <Button variant="text" onClick={onShow}>
-                Show on page
-              </Button>
-            )
-          ) : (
-            <a className="btn btn--outline" href={record?.url ?? thread.pageKey} target="_blank" rel="noopener noreferrer">
-              Open page
-            </a>
-          )}
-          <Button variant="danger-text" onClick={() => setAction({ confirmDelete: true })}>
-            Delete
-          </Button>
-        </div>
       )}
 
       <div ref={end} />

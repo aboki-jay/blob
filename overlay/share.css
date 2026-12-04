@@ -1,4 +1,4 @@
-.thread-pane .thread-target h1 { margin:0 0 4px; color:var(--text); font-size:16px; font-weight:600; line-height:20px; }
+.thread-pane .thread-target h1 { margin:0; color:var(--text); font-size:16px; font-weight:600; line-height:20px; }
 .thread-page-detail { color:var(--text-secondary); font-size:12px; }
 .thread-pane .thread-messages { padding:12px; gap:12px; border-radius:12px; background:var(--bg-fill1); }
 .thread-pane .thread-messages .message { border:0; padding:0; gap:8px; background:transparent; }
@@ -6,7 +6,23 @@
 .thread-pane .message__head .stack { flex-direction:column; align-items:flex-start; gap:2px; }
 .thread-pane .thread-messages .message[hidden] { display:none; }
 .thread-pane .chip { border-radius:6px; }
-.thread-actions { flex-wrap:wrap; }
+.thread-heading { display:flex; align-items:center; flex-wrap:wrap; gap:6px 12px; margin-bottom:6px; }
+.thread-heading h1 { flex:1 1 145px; min-width:0; overflow-wrap:anywhere; }
+.thread-controls { display:flex; align-items:center; gap:6px; margin-inline-start:auto; }
+.thread-check, .thread-overflow { color:var(--text-secondary); }
+.thread-check { border:1px solid var(--border); border-radius:50%; }
+.thread-check svg path, .thread-share svg path { stroke:currentColor; }
+.thread-check[aria-pressed=true] { background:var(--primary-focus); color:var(--text); border-color:var(--primary-border); }
+.thread-controls .thread-share { min-height:32px; padding:4px 9px; font-size:12px; }
+.thread-more { position:relative; }
+.thread-menu { position:absolute; top:calc(100% + 4px); right:0; z-index:3; padding:4px; width:max-content;
+  background:var(--bg-base); border:1px solid var(--border); border-radius:8px; box-shadow:var(--shadow-e2); }
+.thread-menu button { padding:8px; border-radius:5px; color:var(--error-text); }
+.thread-location { display:inline-block; margin:2px 0 4px; font-size:12px; }
+.reply-entry .send-arrow:disabled { background:var(--bg-fill4); opacity:.55; }
+@media (hover:hover) {
+  .thread-menu button:hover { background:var(--bg-fill2); }
+}
 .share-scrim {
   position:absolute; inset:44px 0 0; z-index:5; display:flex; align-items:flex-end;
   background:rgb(38 39 44 / 36%); overflow:hidden; border-radius:0 0 12px 12px;
