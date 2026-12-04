@@ -64,6 +64,9 @@ if (store) {
   const code = await everyFile(built);
   if (/[a-z0-9-]+\.workers\.dev/i.test(code)) problems.push('the build contains a workers.dev address: the test copy must not be in the build for the store');
   if (real.testGoogleClientId && code.includes(real.testGoogleClientId)) problems.push("the build contains the test copy's Google client");
+  // React's development build is larger and slower and prints warnings; `jsxDEV`
+  // is only ever in code built that way (see `productionCode` in wxt.config.ts).
+  if (/\bjsxDEV\b/.test(code)) problems.push("the build contains React's development code: the build for the store must be a production one");
   if (!real.origin) problems.push('the real service has no address (PUBLIC_ORIGIN in worker/api/wrangler.jsonc)');
   else if (!code.includes(real.origin)) problems.push("the build does not contain the real service's address");
   if (real.googleClientId && !code.includes(real.googleClientId)) problems.push("the build does not contain the real service's Google client");

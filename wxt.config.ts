@@ -29,6 +29,15 @@ const connectable = (mode: string) => {
   return matches.length ? { externally_connectable: { matches } } : {};
 };
 
+// For the store build only: WXT also writes the mode's name ('store') into the
+// code as NODE_ENV for the overlay and the background. A plugin's settings are
+// applied last, so this puts 'production' back.
+const productionCode = {
+  name: 'blob:store-build-is-production',
+  enforce: 'post' as const,
+  config: () => ({ define: { 'process.env.NODE_ENV': JSON.stringify('production') } }),
+};
+
 export default defineConfig({
   modules: ['@wxt-dev/module-react'],
   // The build made for automated browser tests is marked as such, so it never
@@ -44,12 +53,19 @@ export default defineConfig({
       const real = productionSettings();
       process.env.WXT_API_URL = real.origin || 'none';
       process.env.WXT_GOOGLE_CLIENT_ID = real.googleClientId || 'none';
+      // WXT names NODE_ENV after the mode, and anything but 'production' makes
+      // React ship its larger, slower development build with its warnings. The
+      // build people install must be the production one; check:store fails otherwise.
+      process.env.NODE_ENV = 'production';
     }
-    return { define: { __BLOB_TEST_BUILD__: JSON.stringify(mode === 'e2e') } };
+    return {
+      define: { __BLOB_TEST_BUILD__: JSON.stringify(mode === 'e2e') },
+      plugins: mode === 'store' ? [productionCode] : [],
+    };
   },
   manifest: ({ mode }) => ({
     name: 'Blob',
-    description: 'Leave persistent comments on parts of any website. Comments stay on this device.',
+    description: 'Leave persistent comments on parts of any website. Comments stay on this device unless you share them.',
     ...(mode === 'store' ? {} : { key: EXTENSION_KEY }),
     permissions: ['activeTab', 'identity', 'scripting', 'storage'],
     optional_host_permissions: ['https://*/*', 'http://*/*'],
