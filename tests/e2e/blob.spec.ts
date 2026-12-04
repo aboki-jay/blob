@@ -1049,6 +1049,11 @@ test('deleting asks first, then removes the conversation and its replies', async
   await expect(drawer(page).locator('.message')).toHaveCount(2);
 
   await page.setViewportSize({ width: 320, height: 740 });
+  // A website can force its own font on everything, and that reaches Blob's
+  // text. A wide one must not push the menu out of the drawer: this is wider
+  // than the fonts CI's Linux machine falls back to, where the menu once ran
+  // off the side.
+  await page.addStyleTag({ content: '* { font-family: "Courier New", monospace !important; letter-spacing: 5px !important; }' });
   const more = drawer(page).getByRole('button', { name: 'More actions' });
   await more.press('ArrowDown');
   const deleteItem = drawer(page).getByRole('menuitem', { name: 'Delete conversation…' });
