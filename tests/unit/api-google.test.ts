@@ -176,7 +176,7 @@ describe('notes that must not be believed', () => {
 describe('the test copy and the real service, each with its own Google client', () => {
   // The two clients as they are configured: the test copy's is the staging
   // project's, and the real service's is whatever worker/api/wrangler.jsonc
-  // holds (a made-up one here while it is still empty).
+  // holds (a made-up one here, should that ever be emptied).
   const settings = productionSettings();
   const STAGING = settings.testGoogleClientId;
   const REAL = settings.googleClientId || '123456789012-abcdefghijklmnopqrstuvwxyz012345.apps.googleusercontent.com';

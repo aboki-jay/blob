@@ -79,7 +79,7 @@ overlay/       the on-page UI (React, inside a Shadow Root)
 lib/           storage, page identity, anchoring, messages, site access (no UI)
 tests/         unit tests, browser tests, the load test and fixture pages
 worker/        Cloudflare Workers: the optional feedback relay, and the sharing server for
-               Milestone 2 (built and tested, not deployed, not yet used by the extension)
+               Milestone 2 (live at blob.davidokunlola.com since 4 December 2026)
 docs/          architecture, privacy, roadmap, status
 ```
 

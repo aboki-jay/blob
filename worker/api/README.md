@@ -2,7 +2,7 @@
 
 A Cloudflare Worker with a D1 database. It is what lets someone share a comment and someone else read it and reply. It is Milestone 2's server; the plan and its decisions are in [docs/MILESTONE-2.md](../../docs/MILESTONE-2.md).
 
-**Only a test copy is deployed.** The extension uses it for one thing so far, signing in with Google (step 2 of the milestone), and only in a copy of Blob built with the test copy's address.
+**Two copies are deployed:** the real service at `https://blob.davidokunlola.com` (since 4 December 2026; see "Deploying the real service" below) and a test copy. A developer's build of the extension talks to the test copy (its address comes from `.env.local`); the build for the Chrome Web Store talks to the real service. Nobody has signed in to or shared through the real service yet.
 
 ## What it does today
 
@@ -36,6 +36,7 @@ The page someone sees when they open a shared link. Its source is `web/recipient
 | `GET /auth/google` | The same page, for the return from Google. |
 | `GET /`, `GET /privacy` | Blob's home page and privacy policy. Plain public pages, the same for everyone: no scripts, no cookies, no database work. Their headers allow no script and no connection at all. |
 | `GET /assets/…` | The page's own files. Cloudflare serves these without running the server. |
+| `GET /email/logo.png`, `banner.png`, `banner-dark.png` | The pictures in the sign-in email, which mail apps fetch from here. The files are `docs/email/assets/`, copied into `.output/recipient/email/` by the same build. Nothing of the request is used but the file's name: no cookie, no database work, no log (`src/pictures.ts`). Nothing else under `/email/` exists. |
 | `POST /api/v1/web/sign-in/email/request`, `…/verify` | As for the extension, except that a successful sign-in sets a cookie and the answer carries no secret. |
 | `POST /api/v1/web/sign-in/google/start` | Returns Google's address to send the browser to, and sets a ten-minute cookie holding what Google's answer must match. |
 | `POST /api/v1/web/sign-in/google` | Takes Google's note (`{ idToken, state }`), checks it against that cookie, which is then used up, and signs in. |
@@ -193,7 +194,43 @@ npx wrangler secret put FINGERPRINT_KEY
 
 For the key, type any long random text. It is what sign-in identities are scrambled with, and it must never be written into the repository.
 
-The real service is deployed later, when it has a page to serve.
+## Deploying the real service (maintainer)
+
+**First done on 4 December 2026**; [docs/STATUS.md](../../docs/STATUS.md) says what was checked. The real service is the settings at the top of `wrangler.jsonc`: the Worker `blob-api`, the database `blob`, the address `blob.davidokunlola.com`, the production Google client, and no stored logs. **Steps 1, 2 and 5 below were once only and are done; a later deploy is steps 3 and 4.**
+
+Before the first deploy that address belonged to the small Worker in `worker/email-assets/`, which served the sign-in email's pictures and answered "Not found" to everything else. The real service serves those pictures itself (`/email/`, above), so it took the address over and the small Worker was deleted.
+
+The address is written twice in `wrangler.jsonc`, and both are needed: the custom domain makes it exist, and the rule for `blob.davidokunlola.com/*` makes this Worker answer it rather than the maintainer's portfolio website, which has a catch-all rule for every address under `davidokunlola.com`. With the second one missing, the portfolio's "Page not found" answered here; `npm run check:worker` now requires both.
+
+In this order, each from the top folder of the repository, waiting for one to finish before starting the next:
+
+```powershell
+# 1. Once: the database and its tables. Done on 4 December 2026.
+npx wrangler d1 create blob
+npx wrangler d1 migrations apply blob --remote --config worker/api/wrangler.jsonc
+
+# 2. Once: the two secrets. Each asks for the value; paste it and press Enter. Neither is shown or stored here.
+npx wrangler secret put FINGERPRINT_KEY --config worker/api/wrangler.jsonc
+npx wrangler secret put RESEND_API_KEY --config worker/api/wrangler.jsonc
+
+# 3. Every deploy: the checks, then the page and the pictures.
+npm run check
+npm run build:recipient
+
+# 4. Deploy. The first time, Wrangler says the address is already used by
+#    "blob-email-assets" and asks whether to point it at this Worker: answer y.
+npx wrangler deploy --config worker/api/wrangler.jsonc
+
+# 5. Once, after step 4: delete the small Worker, whose own rule for the address
+#    kept answering in front of the real service. Done on 4 December 2026.
+npx wrangler delete --config worker/email-assets/wrangler.jsonc
+```
+
+- **`FINGERPRINT_KEY`** is any long random text, made once and never changed: it is what sign-in identities are scrambled with, and replacing it makes the service forget who everyone is. Putting a secret on a Worker that has never been deployed makes Wrangler offer to create the Worker first; answer yes.
+- **Never pass `--env test` in steps 2 to 5**, and never deploy `worker/email-assets` again: its settings would take the address back.
+- Wrangler warns that several environments are defined and none was named. With none named it uses the real service, which is what these steps mean.
+- **Afterwards, check:** `https://blob.davidokunlola.com/` shows the home page, `/privacy` the policy, `/email/banner.png` the banner, and `/api/v1/health` says `{"ok":true}`. `npm run test:smoke` and `npm run test:load` are for a developer's machine and the test copy only; do not point them at the real service.
+- The store build of the extension (`npm run zip:store`) already names this address and this service's Google client.
 
 ## Tests
 

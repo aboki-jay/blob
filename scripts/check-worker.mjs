@@ -30,7 +30,6 @@ if (!test) problems.push('There is no env.test: the test copy is not described.'
 else {
   if (test.name !== 'blob-api-test') problems.push('The test copy must be named "blob-api-test": the server only allows the test sign-in at that name.');
   if (test.name === config.name) problems.push('The test copy has the same name as the real service.');
-  if (test.routes?.length) problems.push('The test copy must not be given a public address of its own (no routes).');
   const [realDb, testDb] = [config.d1_databases?.[0], test.d1_databases?.[0]];
   if (!testDb || testDb.database_name === realDb?.database_name) problems.push('The test copy must have its own database, by a different name.');
   if (testDb && realDb && !testDb.database_id.startsWith('REPLACE-') && testDb.database_id === realDb.database_id) problems.push('The test copy uses the real database.');
@@ -42,6 +41,53 @@ const host = origin ? new URL(origin).hostname : null;
 if (!host) problems.push('PUBLIC_ORIGIN is missing: shared links need an address.');
 else if (!new RegExp(`PRODUCTION_HOSTS\\s*=\\s*\\[[^\\]]*'${host.replaceAll('.', '\\.')}'`).test(source)) {
   problems.push(`The server's PRODUCTION_HOSTS does not list ${host}, so the test sign-in would not be refused there.`);
+}
+
+// The real service's address, and nobody else's. Wrangler hands the top-level
+// "routes" down to any environment that does not set its own, so the test copy
+// (and any other environment) must set an empty list itself: otherwise
+// deploying it would move the real address onto it.
+const routes = config.routes;
+if ('route' in config) problems.push('Use "routes", not "route", for the real service\'s address.');
+// Two entries for the one address: the custom domain makes it exist, and the
+// rule for everything under it makes this Worker answer rather than the
+// portfolio website's catch-all rule for the whole of davidokunlola.com.
+const [domain, everything] = Array.isArray(routes) ? routes : [];
+const zone = everything?.zone_name;
+if (
+  !Array.isArray(routes) ||
+  routes.length !== 2 ||
+  domain?.pattern !== host ||
+  domain?.custom_domain !== true ||
+  Object.keys(domain).length !== 2 ||
+  everything?.pattern !== `${host}/*` ||
+  typeof zone !== 'string' ||
+  !host?.endsWith(`.${zone}`) ||
+  Object.keys(everything).length !== 2
+) {
+  problems.push(
+    `The real service must have its one address, written twice: "routes": [{ "pattern": "${host ?? 'its address'}", "custom_domain": true }, { "pattern": "${host ?? 'its address'}/*", "zone_name": "…" }]. Without the second, the portfolio website answers there instead.`,
+  );
+}
+for (const [name, env] of Object.entries(config.env ?? {})) {
+  if (!env || 'route' in env || !Array.isArray(env.routes) || env.routes.length !== 0) {
+    problems.push(`"${name}" must set "routes": [] itself. Without it Wrangler gives it the real service's address when it is deployed.`);
+  }
+  if (env?.workers_dev !== true) problems.push(`"${name}" must have its own workers.dev address ("workers_dev": true), since it has no other.`);
+}
+
+// No stored logs, for the real service or any copy. The server hands out the
+// pictures in the sign-in email, and the privacy policy says no record is kept
+// of who fetched one. The code that serves them must not log or set a cookie.
+if (config.observability?.enabled !== false) problems.push('Logging must be off for the real service ("observability": { "enabled": false }), so that who fetched an email picture is not recorded.');
+for (const [name, env] of Object.entries(config.env ?? {})) {
+  if (env?.observability && env.observability.enabled !== false) problems.push(`Logging is switched on for "${name}". It must stay off: that copy serves the email pictures too.`);
+}
+const picturesSource = readFileSync(fileURLToPath(new URL('../worker/api/src/pictures.ts', import.meta.url)), 'utf8');
+const pictureHandler = /async function emailPicture\([\s\S]*?\n}\n/.exec(source)?.[0] ?? '';
+if (!pictureHandler) problems.push('The server no longer has the function that serves the email pictures (emailPicture in src/index.ts).');
+if (/console\.|cookie|env\.DB|ApiStore|request\.headers|url\.search/i.test(pictureHandler) || /console\.|set-cookie/i.test(picturesSource.replace(/\/\*[\s\S]*?\*\//g, ''))) {
+  problems.push('The code that serves the email pictures must use nothing from the request but the file\'s name: no log, no cookie, no database.');
 }
 
 // Email sign-in. The sending key is a secret and must never be written in the
@@ -126,5 +172,5 @@ if (problems.length) {
 console.log(
   `Worker check passed: the test-only sign-in is confined to the test copy; ${
     realClient ? 'the real service has its own Google client, not the test copy\'s' : 'the real service has no Google client yet, so Google sign-in is off there'
-  }; the email pictures Worker keeps no logs.`,
+  }; only the real service has the real address; neither it nor the email pictures Worker keeps logs.`,
 );

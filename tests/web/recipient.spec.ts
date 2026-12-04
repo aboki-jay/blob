@@ -1,8 +1,10 @@
+import { readFileSync } from 'node:fs';
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { test as base, expect, type Page } from '@playwright/test';
 import { GoogleKeys } from '../../worker/api/src/google';
+import { EMAIL_PICTURES } from '../../worker/api/src/pictures';
 import { createServer, share, type Server } from '../unit/api-helpers';
 import { id } from '../unit/helpers';
 import { filesFrom, makeSigner, pass, type Signer } from '../unit/web-helpers';
@@ -634,4 +636,29 @@ test('home and privacy: readable with scripts switched off, and on a phone nothi
   } finally {
     await context.close();
   }
+});
+
+/*
+ * The pictures in the sign-in email, at /email/. They are copied into the built
+ * folder by the same build as the page and handed out by the same handler.
+ */
+
+test('the sign-in email’s pictures: the built files are the approved ones, shown as pictures, with no cookie and no trace', async ({ page, site }) => {
+  for (const name of EMAIL_PICTURES) {
+    const answer = await page.request.get(`${site.origin}/email/${name}?who=someone`);
+    expect([name, answer.status(), answer.headers()['content-type']]).toEqual([name, 200, 'image/png']);
+    expect(answer.headers()['cross-origin-resource-policy']).toBe('cross-origin');
+    expect(answer.headers()['set-cookie']).toBeUndefined();
+    // Byte for byte the file in docs/email/assets.
+    expect((await answer.body()).equals(readFileSync(fileURLToPath(new URL(`../../docs/email/assets/${name}`, import.meta.url))))).toBe(true);
+  }
+  // A browser draws each one, from another site's page as a mail app would.
+  await page.setContent(EMAIL_PICTURES.map((name) => `<img src="${site.origin}/email/${name}">`).join(''));
+  await expect.poll(() => page.locator('img').evaluateAll((pictures) => pictures.map((picture) => (picture as HTMLImageElement).naturalWidth > 0))).toEqual(EMAIL_PICTURES.map(() => true));
+
+  // Nothing else in that folder's place, and nobody was signed in, counted or remembered.
+  expect((await page.request.get(`${site.origin}/email/`)).status()).toBe(404);
+  expect((await page.request.get(`${site.origin}/email/index.html`)).status()).toBe(404);
+  expect(await page.context().cookies()).toEqual([]);
+  expect(site.asked).toEqual([]);
 });

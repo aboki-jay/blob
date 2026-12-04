@@ -42,6 +42,8 @@ To check it afterwards:
 
 When the real sharing service is built (Milestone 2, step 4) it takes over `blob.davidokunlola.com` for shared links and serves `/email/` itself. This Worker is then deleted.
 
+**That happened on 4 December 2026. This Worker no longer exists on Cloudflare**: the sharing server serves the same three pictures at `/email/`, and the maintainer deleted this one after the real service's first deploy ([worker/api/README.md](../api/README.md), "Deploying the real service"). **Do not deploy it again**: its settings would take the address back from the real service. Everything above describes how it worked while it existed. This folder is kept for the moment as a way back and is due to be removed from the repository.
+
 ## Tests
 
 [tests/unit/email-assets.test.ts](../../tests/unit/email-assets.test.ts): the two pictures are served; nothing else is; it is read-only; nothing about the reader is passed on.

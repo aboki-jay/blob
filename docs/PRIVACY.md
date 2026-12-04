@@ -1,8 +1,8 @@
 # Privacy
 
-**There are two copies of this, and they change together.** This file is the project's working record. The policy the public reads is `web/recipient/privacy.html`, served at `/privacy` on Blob's address once the real service is deployed: the same facts, without the notes about what is not built or deployed yet. A change to what Blob stores or sends is written in both before it ships.
+**There are two copies of this, and they change together.** This file is the project's working record. The policy the public reads is `web/recipient/privacy.html`, served at `https://blob.davidokunlola.com/privacy` (live since 4 December 2026): the same facts, without the notes about what is not built or deployed yet. A change to what Blob stores or sends is written in both before it ships.
 
-This describes what Blob actually does today: Milestone 1, plus optional signing in and sharing from Milestone 2. A comment leaves your device only when you share that conversation yourself (see "Sharing a conversation"). The public service is not running yet: sharing works only in a copy of Blob built with a sharing server's address, which today is the maintainer's test copy.
+This describes what Blob actually does today: Milestone 1, plus optional signing in and sharing from Milestone 2. A comment leaves your device only when you share that conversation yourself (see "Sharing a conversation"). The public service has been running at `blob.davidokunlola.com` since 4 December 2026, but Blob is not in the Chrome Web Store yet: until it is, sharing works only in a copy of Blob built with a sharing server's address, and nobody has used the public service.
 
 ## What Blob stores
 
@@ -82,7 +82,7 @@ Nothing is uploaded when you sign in, open a conversation or open the Share pane
 
 ## Opening a shared link in a browser
 
-Someone who is sent a shared link opens Blob's web page, with or without the extension. Built on 4 December 2026 and not yet deployed.
+Someone who is sent a shared link opens Blob's web page, with or without the extension. Built and deployed on 4 December 2026.
 
 - **Before signing in, the page asks the server nothing about the link.** Every link shows the same sign-in screen. The page and its chat preview say nothing about the conversation, its author, the website or whether the link still works.
 - **Signing in** is the same as in the extension: Google (Blob learns an account number, which it scrambles, and a name; no email address) or a code sent by email (Resend is given the address, as described above).

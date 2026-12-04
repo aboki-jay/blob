@@ -19,12 +19,15 @@
  * /t/<code>, whatever the code, so that a signed-out visitor learns nothing
  * about a link. The page talks to /api/v1/web/..., the one place a cookie is
  * read, and only for requests the page itself made (see web.ts).
+ *
+ * So are the pictures in the sign-in email, at /email/ (see pictures.ts).
  */
 
 import { fingerprint, randomToken, sha256 } from './crypto';
 import type { Db } from './db';
 import { GoogleKeys, verifyGoogleToken } from './google';
 import { RESEND_ENDPOINT, makeCode, resendSender, signInEmail, type MailSender } from './mail';
+import { EMAIL_PICTURE_FOLDER, EMAIL_PICTURE_HEADERS, emailPictureAt } from './pictures';
 import { ApiStore, RULES, type Account, type Failure, type SharedConversation } from './store';
 import { GOOGLE_WAIT_MS, PAGE_HEADERS, PUBLIC_PAGES, PUBLIC_PAGE_HEADERS, clearCookie, cookieNames, fromOwnPage, googleAddress, readCookie, setCookie } from './web';
 import { cleanName, isChallengeId, isCode, isToken, maskEmail, parseEmail, parseNewShare, parseReply } from './validate';
@@ -193,6 +196,19 @@ function present(share: SharedConversation, me: Account, origin: string) {
 }
 
 /**
+ * One of the pictures in the sign-in email (see pictures.ts). Nothing from the
+ * request is passed on but the file's name: no query, no headers, no cookie.
+ * The database is not touched and nothing is logged, so who fetched a picture,
+ * and when, is not recorded.
+ */
+async function emailPicture(request: Request, files: NonNullable<Env['ASSETS']>, name: string): Promise<Response> {
+  if (request.method !== 'GET' && request.method !== 'HEAD') return refuse('method-not-allowed');
+  const file = await files.fetch(new Request(`https://assets.invalid/${EMAIL_PICTURE_FOLDER}/${name}`));
+  if (file.status !== 200) return refuse('not-found');
+  return new Response(request.method === 'HEAD' ? null : file.body, { status: 200, headers: EMAIL_PICTURE_HEADERS });
+}
+
+/**
  * The web page for recipients. Every /t/<anything> gets the same bytes: a live
  * link, an ended one and one that never existed cannot be told apart here, and
  * nothing about the conversation is in the page. The database is not touched.
@@ -203,6 +219,8 @@ function present(share: SharedConversation, me: Account, origin: string) {
  */
 async function page(request: Request, env: Env, url: URL): Promise<Response> {
   if (!env.ASSETS) return refuse('not-found');
+  const picture = emailPictureAt(url.pathname);
+  if (picture) return emailPicture(request, env.ASSETS, picture);
   const publicPage = PUBLIC_PAGES.get(url.pathname);
   const isPage = /^\/t\/[^/]+$/.test(url.pathname) || url.pathname === '/auth/google';
   if (!isPage && !publicPage && !url.pathname.startsWith('/assets/')) return refuse('not-found');
