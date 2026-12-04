@@ -111,8 +111,11 @@ const test = base.extend<{ site: Site }>({
     });
 
     await use(site);
-    await new Promise((resolve) => http.close(resolve));
+    // Stop taking requests, then drop the connections the browser is still holding open:
+    // waiting for those first can outlast the test.
+    const closed = new Promise((resolve) => http.close(resolve));
     http.closeAllConnections();
+    await closed;
   },
 });
 
@@ -367,11 +370,14 @@ test('Google cancelled: back on the same link with no message, and a second try 
   // Pressing Cancel on Google's screen.
   site.google = 'cancel';
   await page.getByRole('button', { name: 'Continue with Google' }).click();
+  // The sign-in screen is on show before the trip to Google as well as after it,
+  // so wait for the whole trip: the page telling the server about the answer, then the link again.
+  await expect.poll(() => site.asked.filter((request) => request === 'POST /api/v1/web/sign-in/google').length).toBe(1);
+  await page.waitForURL(site.link(link));
   await expect(landing(page)).toBeVisible();
-  expect(page.url()).toBe(site.link(link));
   await expect(page.locator('.recipient-status')).toHaveText('');
   await expect(page.locator('body')).not.toContainText('Is this price right?');
-  expect((await page.context().cookies()).map((cookie) => cookie.name)).toEqual([]);
+  await expect.poll(async () => (await page.context().cookies()).map((cookie) => cookie.name)).toEqual([]);
 
   // Leaving Google's screen with the browser's Back button.
   site.google = 'wait';
