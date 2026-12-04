@@ -6,14 +6,19 @@
  * person signed in": the rules live in the store, in the same step as the
  * reads and writes they guard.
  *
- * Everything is JSON under /api/v1. Someone signed in sends their session
- * secret as `Authorization: Bearer <secret>`. There are no cookies, which is
- * what makes it safe to accept requests from any origin (the extension has no
+ * Everything is JSON under /api/v1. The extension sends its session secret as
+ * `Authorization: Bearer <secret>`. Those requests never read a cookie, which
+ * is what makes it safe to accept them from any origin (the extension has no
  * fixed one).
  *
  * Signing in is by Google (google.ts checks Google's signed note) or by a
  * six-digit code sent by email (mail.ts sends it; the rules for it are in
- * store.ts). Not here yet: the web page for recipients.
+ * store.ts).
+ *
+ * The web page for recipients is served from here too: the same page at every
+ * /t/<code>, whatever the code, so that a signed-out visitor learns nothing
+ * about a link. The page talks to /api/v1/web/..., the one place a cookie is
+ * read, and only for requests the page itself made (see web.ts).
  */
 
 import { fingerprint, randomToken, sha256 } from './crypto';
@@ -21,6 +26,7 @@ import type { Db } from './db';
 import { GoogleKeys, verifyGoogleToken } from './google';
 import { RESEND_ENDPOINT, makeCode, resendSender, signInEmail, type MailSender } from './mail';
 import { ApiStore, RULES, type Account, type Failure, type SharedConversation } from './store';
+import { GOOGLE_WAIT_MS, PAGE_HEADERS, clearCookie, cookieNames, fromOwnPage, googleAddress, readCookie, setCookie } from './web';
 import { cleanName, isChallengeId, isCode, isToken, maskEmail, parseEmail, parseNewShare, parseReply } from './validate';
 import { isId } from '../../../lib/input';
 
@@ -44,6 +50,11 @@ export interface Env {
    * can do nothing on a deployed copy. See `mailSender`.
    */
   MAIL_STAND_IN_URL?: string;
+  /**
+   * The built web page for recipients (`npm run build:recipient`), as
+   * Cloudflare's static files. Without it there is no page, only the API.
+   */
+  ASSETS?: { fetch(input: Request | URL | string): Promise<Response> };
 }
 
 export interface Deps {
@@ -181,14 +192,56 @@ function present(share: SharedConversation, me: Account, origin: string) {
   };
 }
 
+/**
+ * The web page for recipients. Every /t/<anything> gets the same bytes: a live
+ * link, an ended one and one that never existed cannot be told apart here, and
+ * nothing about the conversation is in the page. The database is not touched.
+ */
+async function page(request: Request, env: Env, url: URL): Promise<Response> {
+  if (!env.ASSETS) return refuse('not-found');
+  const isPage = /^\/t\/[^/]+$/.test(url.pathname) || url.pathname === '/auth/google';
+  if (!isPage && !url.pathname.startsWith('/assets/')) return refuse('not-found');
+  if (request.method !== 'GET' && request.method !== 'HEAD') return refuse('method-not-allowed');
+  // Cloudflare serves /assets/ itself, without running this; this line is for tests and local runs.
+  if (!isPage) return env.ASSETS.fetch(new Request(new URL(url.pathname, url.origin)));
+  const built = await env.ASSETS.fetch(new Request(new URL('/index.html', url.origin)));
+  if (!built.ok) return refuse('not-found');
+  return new Response(request.method === 'HEAD' ? null : built.body, { status: 200, headers: PAGE_HEADERS });
+}
+
 export async function handle(request: Request, env: Env, deps: Deps = { now: Date.now }): Promise<Response> {
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
   const url = new URL(request.url);
-  if (!url.pathname.startsWith(`${BASE}/`)) return refuse('not-found');
-  const path = url.pathname.slice(BASE.length + 1).split('/');
+  if (!url.pathname.startsWith(`${BASE}/`)) return page(request, env, url);
+  const parts = url.pathname.slice(BASE.length + 1).split('/');
+  // /api/v1/web/... is what the recipients' page uses: a cookie instead of a
+  // secret the page could read, and only for requests that page made.
+  if (parts[0] !== 'web') return route(request, env, deps, url, parts, null);
+  if (!fromOwnPage(request, url)) return refuse('forbidden');
+  const cookies: string[] = [];
+  const answer = await route(request, env, deps, url, parts.slice(1), cookies);
+  // No other website may read these answers, so they carry no cross-origin permission.
+  const headers = new Headers({ 'content-type': 'application/json', 'cache-control': 'no-store' });
+  for (const cookie of cookies) headers.append('set-cookie', cookie);
+  return new Response(answer.body, { status: answer.status, headers });
+}
+
+/**
+ * `cookies` is null for the extension's requests. For the web page's it is
+ * the list of cookies to set with the answer.
+ */
+async function route(request: Request, env: Env, deps: Deps, url: URL, path: string[], cookies: string[] | null): Promise<Response> {
   const method = request.method;
   const now = deps.now();
   const origin = env.PUBLIC_ORIGIN ?? url.origin;
+  const names = cookieNames(url);
+  /** The answer to a successful sign-in. The web page is never handed the secret: it goes in a cookie scripts cannot read. */
+  const signedIn = async (session: { token: string; account: Account }, more: Record<string, unknown> = {}) => {
+    const answer = { ...more, account: await mine(session.account), expiresAt: now + RULES.sessionMs };
+    if (!cookies) return ok({ ...more, token: session.token, account: answer.account, expiresAt: answer.expiresAt });
+    cookies.push(setCookie(url, names.session, session.token, RULES.sessionMs, true), setCookie(url, names.signedIn, '1', RULES.sessionMs, false));
+    return ok(answer);
+  };
 
   try {
     // Answers without touching the database, so "is it up?" costs nothing.
@@ -205,8 +258,17 @@ export async function handle(request: Request, env: Env, deps: Deps = { now: Dat
       const subject = (body as { subject?: unknown })?.subject;
       if (!name || typeof subject !== 'string' || !/^[\w.-]{1,80}$/.test(subject)) return refuse('invalid');
       const identity = { fingerprint: await fingerprint(env.FINGERPRINT_KEY ?? 'test-only-key', 'test', subject), kind: 'test', name };
-      const session = unless(await store.signIn(identity, now));
-      return ok({ token: session.token, account: await mine(session.account), expiresAt: now + RULES.sessionMs });
+      return signedIn(unless(await store.signIn(identity, now)));
+    }
+
+    // The web page's Google sign-in, first half: where to send the browser.
+    // What Google's answer must match is kept in a short-lived cookie.
+    if (cookies && path.length === 3 && path[0] === 'sign-in' && path[1] === 'google' && path[2] === 'start') {
+      if (!env.GOOGLE_CLIENT_ID) return refuse('not-found');
+      if (method !== 'POST') return refuse('method-not-allowed');
+      const [nonce, state] = [randomToken(24), randomToken(16)];
+      cookies.push(setCookie(url, names.google, `${nonce}.${state}`, GOOGLE_WAIT_MS, true));
+      return ok({ url: googleAddress(env.GOOGLE_CLIENT_ID, `${url.origin}/auth/google`, nonce, state) });
     }
 
     if (path.length === 2 && path[0] === 'sign-in' && path[1] === 'google') {
@@ -219,14 +281,21 @@ export async function handle(request: Request, env: Env, deps: Deps = { now: Dat
         return refuse('busy');
       }
       const body = await readJson(request, MAX_BODY.other);
-      const nonce = (body as { nonce?: unknown })?.nonce;
+      let nonce = (body as { nonce?: unknown })?.nonce;
+      if (cookies) {
+        // Second half: the page hands over what Google sent back. It must answer
+        // the sign-in this browser started, and that can be used once only.
+        const [expected, state] = (readCookie(request, names.google) ?? '').split('.');
+        cookies.push(clearCookie(url, names.google, true));
+        if (!expected || !state || (body as { state?: unknown })?.state !== state) return refuse('unauthorized');
+        nonce = expected;
+      }
       if (typeof nonce !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(nonce)) return refuse('invalid');
       const who = await verifyGoogleToken((body as { idToken?: unknown })?.idToken, { clientId: env.GOOGLE_CLIENT_ID, nonce, now }, deps.googleKeys ?? googleKeys);
       if (!who) return refuse('unauthorized');
       // The name is used the first time only; after that the account keeps its own.
       const identity = { fingerprint: await fingerprint(env.FINGERPRINT_KEY, 'google', who.subject), kind: 'google', name: cleanName(who.name) ?? 'Blob user' };
-      const session = unless(await store.signIn(identity, now));
-      return ok({ token: session.token, account: await mine(session.account), expiresAt: now + RULES.sessionMs });
+      return signedIn(unless(await store.signIn(identity, now)));
     }
 
     if (path.length === 3 && path[0] === 'sign-in' && path[1] === 'email' && (path[2] === 'request' || path[2] === 'verify')) {
@@ -275,14 +344,37 @@ export async function handle(request: Request, env: Env, deps: Deps = { now: Dat
       // The name is a plain one, never made from the address. They choose their own before first sharing or replying.
       const session = unless(await store.signIn({ fingerprint: tried.fingerprint, kind: 'email', name: 'Blob user' }, now));
       await store.recordCodeSession(challengeId, attemptId, await sha256(session.token), tried.sessionHash);
-      return ok({ result: 'accepted', token: session.token, account: await mine(session.account), expiresAt: now + RULES.sessionMs });
+      return signedIn(session, { result: 'accepted' });
     }
 
-    // Everything below needs someone signed in.
+    // Everything below needs someone signed in. The extension sends its secret
+    // in a header; the web page's is in its cookie. Neither is accepted in the
+    // other's place.
     const header = request.headers.get('authorization') ?? '';
-    const token = header.startsWith('Bearer ') ? header.slice(7) : '';
+    const token = cookies ? (readCookie(request, names.session) ?? '') : header.startsWith('Bearer ') ? header.slice(7) : '';
     const me = isToken(token) ? await store.authenticate(token, now) : null;
-    if (!me) return refuse('unauthorized');
+    if (!me) {
+      // A cookie that no longer signs anyone in is taken away, so the page stops offering it.
+      if (cookies) cookies.push(clearCookie(url, names.session, true), clearCookie(url, names.signedIn, false));
+      return refuse('unauthorized');
+    }
+
+    if (cookies) {
+      // The web page reads a conversation and signs out. Nothing else is
+      // reachable with a cookie until a later step needs it.
+      if (path.length === 1 && path[0] === 'sign-out' && method === 'POST') {
+        await store.signOut(token);
+        cookies.push(clearCookie(url, names.session, true), clearCookie(url, names.signedIn, false));
+        return ok();
+      }
+      if (path.length === 1 && path[0] === 'me' && method === 'GET') return ok({ account: await mine(me) });
+      if (path.length === 2 && path[0] === 'shares' && method === 'GET') {
+        // A malformed code is answered like one that has ended, as below.
+        if (!isToken(path[1])) return refuse('gone');
+        return ok(present(unless(await store.readShare(path[1], now)), me, origin));
+      }
+      return refuse('not-found');
+    }
 
     if (path.length === 1 && path[0] === 'me') {
       if (method === 'GET') return ok({ account: await mine(me) });

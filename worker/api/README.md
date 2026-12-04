@@ -6,7 +6,7 @@ A Cloudflare Worker with a D1 database. It is what lets someone share a comment 
 
 ## What it does today
 
-Everything is JSON under `/api/v1`. Someone signed in sends their session secret as `Authorization: Bearer <secret>`. There are no cookies.
+Everything the extension uses is JSON under `/api/v1`. Someone signed in sends their session secret as `Authorization: Bearer <secret>`. These requests never read a cookie. The web page for recipients has its own addresses, described under "The web page" below.
 
 | Request | What it does | Who may |
 | --- | --- | --- |
@@ -24,7 +24,28 @@ Everything is JSON under `/api/v1`. Someone signed in sends their session secret
 | `DELETE /shares/<code>` | Stops sharing: the link dies and the server's copy is deleted | The owner |
 | `POST /test/sign-in` | A sign-in for tests. Does not exist on the real service. | See below |
 
-Not here yet: the web page for recipients (step 4), Save to History (step 6) and the emailed code (step 7).
+Not here yet: replying from the web page (step 4), and Save to History (step 6).
+
+## The web page
+
+The page someone sees when they open a shared link. Its source is `web/recipient/`; `npm run build:recipient` builds it into `.output/recipient/`, which `wrangler.jsonc` names as the server's static files. **Build it before `wrangler dev` or `wrangler deploy`**: the folder does not exist until then, and what is in it is what gets uploaded.
+
+| Request | What it does |
+| --- | --- |
+| `GET /t/<code>` | The page. The same for every code, with no database work, so it says nothing about a link. Sent with headers that limit it to its own files, keep it out of frames and keep the link's address from other websites. |
+| `GET /auth/google` | The same page, for the return from Google. |
+| `GET /assets/…` | The page's own files. Cloudflare serves these without running the server. |
+| `POST /api/v1/web/sign-in/email/request`, `…/verify` | As for the extension, except that a successful sign-in sets a cookie and the answer carries no secret. |
+| `POST /api/v1/web/sign-in/google/start` | Returns Google's address to send the browser to, and sets a ten-minute cookie holding what Google's answer must match. |
+| `POST /api/v1/web/sign-in/google` | Takes Google's note (`{ idToken, state }`), checks it against that cookie, which is then used up, and signs in. |
+| `GET /api/v1/web/shares/<code>` | The conversation behind a link, for whoever the cookie signs in. |
+| `GET /api/v1/web/me`, `POST /api/v1/web/sign-out` | Who is signed in; sign out and remove the cookies. |
+
+Nothing else is reachable under `/api/v1/web/`. Every request there must have come from the page itself (`fromOwnPage` in `src/web.ts`); a request another website caused is answered `403` before the cookie is looked at. The cookie is `HttpOnly` and `SameSite=Strict`, and over https it is named with the `__Host-` prefix.
+
+Google must be told the return address: in the Google client, **Authorised redirect URIs** needs `https://<this server's address>/auth/google` for each copy of the server.
+
+`npm run test:recipient` builds the page and runs it in Chromium against this server's request handler, with stand-ins for the database, the mail service and Google (`tests/web/recipient.spec.ts`).
 
 Every answer that describes the signed-in person's own account (`/me` and the three sign-ins) is `account: { name, ref }`. `ref` is a stable, opaque reference to that account: a scramble of its id, the same at every sign-in, given to nobody else. The extension saves it beside each share so that a second person signing in on the same device is not shown the first one's link or controls. It is no use for signing in.
 
@@ -67,6 +88,7 @@ To try it on your own machine, with no real email:
 ```bash
 cd worker/api
 cp .dev.vars.example .dev.vars
+npm run build:recipient        # the web page; wrangler needs its folder to exist
 npx wrangler d1 migrations apply blob-test --local --env test
 npx wrangler dev --env test --port 8787
 # in another terminal, from the repository root:
@@ -104,6 +126,7 @@ Otherwise it answers `404`, as if it were not there.
 No Cloudflare account is needed for this.
 
 ```bash
+npm run build:recipient        # the web page; wrangler needs its folder to exist
 cd worker/api
 npx wrangler d1 migrations apply blob-test --local --env test
 npx wrangler dev --env test --port 8787
@@ -146,6 +169,7 @@ Done once, on 28 November 2026: the test database `blob-test` exists (its id is 
 After a change to the server, from `worker/api`, signed in with `npx wrangler login`:
 
 ```bash
+npm run build:recipient                                           # the web page is uploaded with the server
 npx wrangler d1 migrations apply blob-test --remote --env test   # only if a migration was added
 npx wrangler deploy --env test
 ```

@@ -16,6 +16,19 @@
   "workers_dev": false,
   "preview_urls": false,
 
+  // The web page for recipients, built by `npm run build:recipient` (run it
+  // before `wrangler dev` or `wrangler deploy`: the folder does not exist until
+  // then). The server answers /t/<code> itself, with the page and its safety
+  // headers; Cloudflare hands out the page's own files under /assets/ directly.
+  // The test copy uses the same settings.
+  "assets": {
+    "directory": "../../.output/recipient",
+    "binding": "ASSETS",
+    "html_handling": "none",
+    "not_found_handling": "none",
+    "run_worker_first": ["/*", "!/assets/*"]
+  },
+
   "d1_databases": [
     {
       "binding": "DB",

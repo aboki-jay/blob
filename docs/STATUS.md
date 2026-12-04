@@ -2,6 +2,128 @@
 
 Last updated: 4 December 2026
 
+**Milestone 2, step 4 — a shared link now opens to the conversation (4 December 2026). Not deployed.** The sign-in screen Codex built in `web/recipient/` is connected. The sharing server serves it at `/t/<code>`; Google and the emailed code sign people in on the web; a signed-in reader is shown the conversation, or "This conversation is no longer shared." It passed its automated tests with stand-ins and a run by hand against the server on this machine. **It has not been tried with real Google, a real email or the test copy**, and replying on the web page is not built. Details in the step 4 section. Since then, also on 4 December: the manifest line that will let Blob's own web page hand a reader over to the extension is in (it does nothing until step 5), and the conversation view was redrawn from Mobbin references and Blob's own comment card; see the first section below.
+
+## 4 December 2026 — after step 4: the manifest line for "Open on the page", and the conversation view redrawn
+
+What the maintainer asked for after reading step 4. None of it is deployed. The manifest line changes nothing a reader sees yet; the redrawn conversation does.
+
+**Decided.** The web page stays: a reader on a phone, or without Blob, has nowhere else to read. Readers who do have Blob will be handed over to the pin on the original website by "Open on the page" (step 5).
+
+**1. The manifest line (built).** A web page cannot normally send a message to an extension. One line in the manifest, `externally_connectable`, now lets exactly one page do so: Blob's own page for recipients, on the sharing server the copy was built for.
+
+- `lib/connect.ts` works out the address from `WXT_API_URL`; `wxt.config.ts` puts it in the manifest. No address, an address that is not `https` (this machine), or the browser-test build: the line is left out altogether.
+- **Nothing listens yet.** The extension has no handler for such messages, so the line does nothing until step 5 adds one. Step 5 must treat what arrives as untrusted input, like every other request.
+- It is not a permission and Chrome shows no warning for it. It gives the page no access to comments or to any website. What it does allow: that one page can tell whether Blob is installed. PRIVACY.md says so.
+- `scripts/check-manifest.mjs` used to refuse the line outright. It now accepts it only as one exact `https` address with nothing else beside it, requires it to be the build's own sharing server, and fails if a build for a sharing server lacks it. It never prints the address.
+- The test copy's address is in the built manifest (build output, not committed), as it already was inside the built code. It is still in no committed file.
+
+Verified on this machine, 4 December: 5 new unit tests (`tests/unit/connect.test.ts`); the built manifest read back, with the line present for the test copy's address and absent for a local address and in the browser-test build; the manifest check tried by hand in five cases (right address passes, wrong address fails, missing line fails, no-address build passes, and a build for another address passes only when checked against that address); `npm run check` (301 unit tests in 16 files, build, manifest check, Worker check). Browser tests: `npm run test:e2e:harness` (stand-in extension APIs), 49 passed and 1 skipped. `npm run test:e2e` (the real extension) was started and then stopped after about 17 minutes: 6 tests had failed with "Tearing down context exceeded the test timeout", the slow-teardown problem this machine has had before, and 1 with a 5-second wait running out; it gave no clean result either way. The browser-test build's manifest does not contain the new line and the extension's own code did not change. `npm run test:recipient` was not re-run: the web page was not touched. **Not verified:** a page actually sending the extension a message, because nothing receives one yet; that belongs to step 5. CI builds with no address, so in CI the line is absent and only the "no page may message the extension" path is checked there.
+
+**2. References for the conversation view (research).** Searched on Mobbin, 4 December, for how others show one comment and its replies, on desktop and on a phone. Recommended to design from; the maintainer then asked Claude to build it (see 3):
+
+- **Main flow: ElevenLabs, "Replying to a comment"** — <https://mobbin.com/flows/dfcde6dd-937b-4c53-b0a7-3eb4bdade4f9>. One quiet card holds the comment and its replies; a small chip on the comment says where it is anchored (Blob's "Pinned to …"); the reply box sits inside the same card and the new reply lands directly under the last one. It is the closest to Blob's own on-page comment card, so the web page and the pin would feel like one product.
+- **Structure: Slack's thread** — <https://mobbin.com/screens/84dfe56c-4571-4248-a067-1432727bc5d6>. The original on top, an "N replies" divider, flat replies, the reply box last. Blob's conversations are flat too.
+- **"View N more replies": Meetup** — <https://mobbin.com/screens/9860e68b-ade9-4d04-8662-f5a9bf32a45f>. Replies indented under the original, with the same "Show 2 more replies" row Blob already has.
+- **Phone: NYT Cooking** — <https://mobbin.com/screens/db55820b-e804-4387-9d1e-4868717590a2>, and Glassdoor for a reply box that stays at the bottom of the screen — <https://mobbin.com/screens/5fdb3a5e-176d-42d4-8745-23f4484fa9fe>.
+- **What the conversation is about: Substack** — <https://mobbin.com/screens/c0576fa4-750d-482f-815c-a923c57bd344>. A compact header with the title, a line of details and one link out, above the comments: the place for the page's title and address, who shared it, the expiry, and later "Open on the page".
+- **Who can see this: Airtasker** — <https://mobbin.com/screens/e178aa7b-0354-49ea-b771-fc8c1fa5743d>. One muted line above the messages; Blob's "Shared by … · Link expires …" fits there.
+
+Looked at and set aside: Reddit, Threads and Digg (voting, nesting and feeds Blob does not have), ClickUp, Airtable and Notion (comments squeezed beside a document), Fireflies (close, but busier than ElevenLabs).
+
+**3. The conversation view, redrawn (built; the maintainer chose "You build it").** `web/recipient/Conversation.tsx` and the conversation part of `screens.css`. Reading only, as before: the same words, the same information, the same rules.
+
+- **Above the card:** "Shared conversation", the page's title, its address beside the globe icon, and "Shared by … · Link expires …".
+- **One card**, drawn after Blob's own on-page comment card (`overlay/tag.css`): the same fills, border, 24px corner and round initial tile. A top strip says "Pinned to: …" beside the pin icon; then the original comment in larger type; then "N replies" with a line running to the edge; then the replies in the card's inner block, under the comment's words; "View N more replies" is the last row of that block.
+- **On a phone** the replies use the card's full width. Long words wrap; nothing runs off the side at 360 or 320 pixels wide.
+- **Keyboard and screen readers:** pressing "View N more replies" moves to the first reply it revealed, instead of leaving them nowhere when the button disappears. The initial tiles are decoration and are not read out.
+- **No reply box.** Replying is not built, and a box that could not send would be a pretend one. The references all end in a reply box; that is where it goes when replying is built.
+- **Reused, not new:** the globe and pin icons are the share panel's (`assets/icons/`); the colours repeat the overlay's design tokens, named at the top of the conversation's styles. No new dependency or asset.
+- **New words a reader sees**, for the maintainer to read: "Shared conversation" above the title, "N replies" / "1 reply", and "From an earlier link" as a small label (it was "· from an earlier link"). Times drop the year when it is this year.
+- **Not from a Figma design.** It follows the references above and Blob's own card; Codex or the maintainer may want to adjust it. The code screen and the short messages ("no longer shared", "Couldn't open") are still plain.
+
+Verified on this machine, 4 December: looked at in Chromium at 1280, 360 and 320 pixels wide, from screenshots taken by the page's browser test (three replies shown, all replies shown, a long unbroken word, a line break); `npm run test:recipient`, 20 passed, including one new test for the reply count, the initial tiles, the keyboard reveal and the phone widths; `npm run check` and `npm run test:e2e:harness`, see below. **Not verified:** a real phone, any browser other than Chromium, a screen reader, and a message "from an earlier link" on screen (no test makes one on the web page).
+
+After the redraw: `npm run check` passed (301 unit tests in 16 files, build, manifest check, Worker check) and `npm run test:e2e:harness` passed (49 passed, 1 skipped). The real-extension run was not repeated; the redraw touches only the web page, which those tests do not load.
+
+## 4 December 2026 — Milestone 2, step 4: from a shared link to reading the conversation
+
+From the maintainer's brief of this day. Codex's sign-in screen keeps its design, wording and phone layout: `RecipientLanding.tsx` gained two optional starting values (an address, a message) and nothing else, and `landing.css` is untouched.
+
+**What now works** (see "How it was verified" for which kind of test):
+
+- **The page at `/t/<code>`.** The sharing server answers every `/t/…` address with the same built page, whatever the code: a live link, a stopped one and one that never existed are byte-for-byte the same, the database is not asked, and nothing about a conversation is in the page. No more raw `not-found`. A signed-out visitor's browser asks the server nothing about the link at all. The page is sent with rules that stop it loading anything but its own files, being put in a frame, or passing the link's address on to another website, and it asks search engines not to list it. The chat preview is Codex's fixed title and description.
+- **Email code on the web.** "Email me a code" uses the same server requests and the same Resend email as the popup. The code screen is new and plain; its rules and wording are the popup's: wrong code, expired code, too many tries, Resend with the one-minute wait, a lost answer retried as the same try, Change email, Use another sign-in method.
+- **Google on the web.** "Continue with Google" sends the browser to Google and Google sends it back to `/auth/google`, which hands Google's signed note to the server and returns to the link the reader started on. Blob asks Google for the same as the extension does (who this is, and a name): no email address, no access to anything, no client secret. Cancelling returns to the same link with no message; a failure returns to it with "Couldn’t sign in. Try again."
+- **The same link throughout.** The address never changes while signing in by email. Around Google, the tab remembers which link it was on. Every retry is a retry of the same link.
+- **Already signed in.** The link opens straight to the conversation. Only the server decides: it checks who is signed in and whether the link is live before sending any of the conversation.
+- **Reading.** The original comment, the first three replies, and "View N more replies" revealing the rest in place. The page's title and cleaned address, the pin's description, who shared it, and the expiry date of a timed link. Everything is shown as plain text.
+- **Unavailable links.** Stopped, expired and unknown links all show a signed-in reader "This conversation is no longer shared." and none of the content. If the connection drops while opening, the reader stays signed in and gets "Try again".
+- **Sign out** in the page's header returns to the sign-in screen on the same link.
+- **Animation, as asked ("like send.flutterwave.com").** That page has small shapes turning slowly and illustrations rocking gently beside pill-shaped headings. Here the flower turns slowly and Pip, Sprout and Sunny rock beside their tags, each at its own pace (`web/recipient/motion.css`). Nothing the reader uses moves, and nothing moves for someone whose device asks for reduced motion.
+
+**How the web page stays signed in (for the maintainer to know and overrule).** The earlier recommendations were built: the existing server serves the page, Google returns by redirect, and the session is a cookie.
+
+- The extension keeps its session secret in its own storage. A web page has nowhere that safe, so the page's session is a cookie that scripts on the page cannot read. It lasts 30 days, like the extension's, and on Blob's real address it is a kind no other website (including another site under davidokunlola.com) can set.
+- A cookie is sent by the browser on its own, so every request that relies on it is checked to have come from Blob's own page; anything another website caused is refused first. The cookie is read only under `/api/v1/web/`, and there it can do exactly three things: read a conversation by its link, say who is signed in, and sign out. The extension's requests are unchanged and never read a cookie.
+- A second cookie, `blob_in`, holds no secret and says only "probably signed in", so the page knows whether to ask the server.
+- In the tab's own memory (`sessionStorage`, gone when the tab closes): the emailed code's reference and the address it went to, until the code is used; and which link to return to after Google. Never the digits.
+
+**Files.**
+
+- Server: `worker/api/src/index.ts` (the page route, `/api/v1/web/…`), new `worker/api/src/web.ts` (cookies, the "came from Blob's own page" check, the page's headers, Google's address), `worker/api/wrangler.jsonc` (`assets`: the built page), `scripts/check-worker.mjs` (fails if Cloudflare could serve the page without the server's headers, or if the own-page check is removed). No database change, no migration.
+- Page: `web/recipient/main.tsx`, new `App.tsx`, `api.ts`, `CodeEntry.tsx`, `Conversation.tsx`, `screens.css`, `motion.css`.
+- Tests: new `tests/unit/api-web.test.ts`, `tests/unit/web-helpers.ts`, `tests/web/recipient.spec.ts`, `tests/web/playwright.config.ts`; `npm run test:recipient`; CI runs it.
+- `package.json`: `build:recipient` now empties its folder first (old files were piling up and would have been deployed), and `test:recipient` is new.
+
+**How it was verified, 4 December, on this machine.** Three kinds, kept apart:
+
+| Kind | What is real | Result |
+| --- | --- | --- |
+| Server rules, no browser: `tests/unit/api-web.test.ts` (in `npm run check`) | The server's request handler and database statements. Stood in for: the database engine (SQLite in Node), the mail service, Google (the test signs notes with its own key), the built page (a made-up one). The test sets the clock. | 20 passed. The same page for live, ended and unknown links with no database work; the page's headers; the session cookie and what it can reach; the cookie and the extension's secret never accepted in each other's place; requests another website caused refused; Google's note accepted once, and refused when it answers a different sign-in; a link readable one millisecond before its deadline and gone at it; sign-out; the extension's answers unchanged. |
+| Browser: `npm run test:recipient` | The built page in Chromium with the browser's real cookies, navigation and history, talking over HTTP to the server's real handler on this machine. Stood in for: Cloudflare, the database engine, the mail service (the code is read from what the server tried to send), and Google (a made-up page at Google's address that answers as Google does). | 19 passed. **Active link** by email and by Google. **Stopped link** (stopped while the reader looked for their code) and **expired link** (server clock moved). **Cancelled Google**, three ways: Cancel at Google, the browser's Back button, and cancel while an emailed code is waiting. **Incorrect code** and **expired code**, plus a lost answer, a failed send and a changed address. **Retrying keeps the reader on the same link** in every one of those. Also: already signed in (same tab and a new one), connection dropped while opening, three replies then the rest, sign out, the animation and reduced motion, a 390 px phone without sideways scrolling, and no script error or blocked file in the main flows. |
+| By hand, Cloudflare's local runtime (`wrangler dev --env test`) with a local mail stand-in | The same Worker code and settings Cloudflare would run, its real static-files handling and database engine, the built page in the app's browser pane. Stood in for: the mail service. | Seen: `/t/<code>` returns the page with its headers; the page's files load; the sign-in screen with its pictures moving; a code requested, a wrong code refused, the right code opening a conversation with five replies (three shown, "View 2 more replies"); a stopped link showing "no longer shared"; Sign out. `npm run test:smoke` passed against the same server. Google could not be tried here: Google only returns to addresses listed on the client. |
+
+- `npm run check` passed: TypeScript, 296 unit tests in 15 files, production build, manifest check (permissions unchanged), Worker check.
+- `npm run test:e2e:harness`: 49 passed, 1 skipped. `npm run test:e2e` (real extension) was not run: no extension code changed.
+- No Vitest timeouts this time.
+
+**Not verified.**
+
+- **Real Google on the web, a real email on the web, and the deployed test copy.** Nothing here ran against Cloudflare itself.
+- Any browser but Chromium. Safari and Firefox treat cookies after a return from Google in their own ways; the design avoids the known problems but they were not tried. Nor were the browsers built into chat apps, where shared links are often opened.
+- A real phone. The phone check is a narrow window in desktop Chromium.
+- The look of the code screen against a design: there is none yet. The conversation was redrawn later the same day from references, not from a Figma design (see the first section).
+
+**Not built, or left for a decision.**
+
+1. **Replying on the web page**, with "Replying as", the first-reply name, "Reply posted." and Copy draft. The brief was up to reading. The cookie cannot post yet, on purpose.
+2. **The code screen and the short messages are plain**, made from the sign-in screen's card, colours and type. They need Codex's design. The conversation was redrawn later the same day (see the first section). "Sign out" in the header is mine too; the plan proposed "Not you? Sign out" beside "Replying as".
+3. **One message for every email failure.** Codex's screen says "Couldn’t start sign-in. Please try again." whatever went wrong. The plan asks for "We couldn't send your code. Try again later, or sign in with Google." when a code cannot be sent. Changing it is a wording change to Codex's screen.
+4. **No way back to a waiting code from the sign-in screen**, other than entering the same address again (which returns to the code without sending another email) or reloading.
+5. **The real address.** The email-pictures Worker currently answers all of `blob.davidokunlola.com`. Before the real service is deployed it must be narrowed to `/email/*`, or the sharing server must serve the pictures. Not touched: that Worker changes only by the maintainer's decision.
+6. **No favicon**, so every visit asks the server for one and gets "not found".
+7. Open on the page, and Save to History, are steps 5 and 6.
+
+**What to verify on the test copy (maintainer).** Deploying is yours. In order:
+
+1. In the Google client, under **Authorised redirect URIs**, add the test copy's address followed by `/auth/google` (for example `https://<the test copy's address>/auth/google`, no trailing slash). Keep the extension's address that is already there. Without this, Google shows "redirect_uri_mismatch".
+2. From the repository root: `npm run build:recipient`. Then from `worker/api`: `npx wrangler deploy --env test` (no migration this time). The page must be built first: it is what gets uploaded.
+3. `npm run test:smoke -- --url <the test copy's address>`, as after any deploy.
+4. Share a comment from the extension and open its link in a private window. Expect the sign-in screen, with the pictures moving, not `not-found`.
+5. Paste the link into a chat app. Expect the preview "Blob · Shared conversation" / "Sign in to read and reply." and nothing about the comment.
+6. Sign in with a real emailed code: a wrong code first, then the right one. Expect the conversation, at the same address.
+7. In another private window, Continue with Google with an account on the test list. Expect to land back on the same link, reading the conversation. Try again and press Cancel at Google: expect the sign-in screen on the same link.
+8. In the extension, Stop sharing. Reload the reader's page. Expect "This conversation is no longer shared."
+9. Open the link on a phone.
+
+Record here what happened, including which of these were not tried.
+
+**Milestone 2, step 4 — recipient landing UI, handoff to Claude (4 December).** The signed-out web screen lives in `web/recipient/`. It follows the [revised desktop frame](https://www.figma.com/design/Fcy1Fpb2zNZALUhRbNjkUC/Blob?node-id=493-10463). On phones the sign-in card comes first, with the three illustrated tags below. Run `npm run preview:recipient` to review locally or `npm run build:recipient` to generate the standalone page and its assets in `.output/recipient/`.
+
+- **Integration.** Serve the built page at `/t/<code>` and its bundled assets at `/assets/`. The HTML includes the generic shared-link title and description. In `web/recipient/main.tsx`, pass `onGoogle()` and `onEmail(address)` to `RecipientLanding`. Both return promises. The form validates the address, prevents repeat submissions while a request is pending and keeps the typed address on failure. Claude owns Google sign-in, the email challenge and verification screen, session handling, and opening the correct thread after sign-in. Until wired, both actions display a preview notice and make no authentication requests. (Wired the same day: see the section above. `npm run preview:recipient` still shows the screen alone with the preview notice.)
+- **Verified locally.** Compared the Chrome render with the 1440 × 1024 Figma frame. Checked 390 px and 320 px phone layouts, image loading, overflow, keyboard order, required email validation and both preview actions. The recipient production build and `npm run check` passed (276 unit tests). All three existing sharing tests passed in the Chromium extension harness. This UI has not been deployed or exercised with live sign-in.
+
 **History filter, 4 December.** The drawer opens a floating filter menu over History. **All** shows every website, **Resolved** shows resolved conversations across websites, and **Website** shows conversations from the current site, including its other pages. Opening a conversation and going back restores the selected filter. [Filter design](https://www.figma.com/design/Fcy1Fpb2zNZALUhRbNjkUC/Blob?node-id=468-4265)
 
 Compared the rendered menu with the Figma frame at 600 × 800. Two focused Chromium harness tests passed, covering History grouping, filtering data from two sites, keyboard selection, dismissal, and fit at 320 px. The first full check lost the generated manifest between build and validation. A fresh `npm run check` passed, including all 276 unit tests.
@@ -454,6 +576,7 @@ Milestone 1 is accepted by the maintainer. Close it out, then begin Milestone 2.
      3. A design review of the signed-in popup and profile menu against Figma.
    - **Signing in by emailed code** (the popup half of step 7) is built too. To finish it, the maintainer follows the four steps under "Milestone 2, step 7" above and records the result of a real email.
    - **Step 3 (share a comment) is built and passes its automated tests** (see "4 December 2026 — Milestone 2, step 3" at the top). The maintainer deployed the test copy and reported on 4 December that it works by hand. Next, in order: the five decisions listed there are settled; Codex reviews the connected panel against Figma. Then step 4, the web page for recipients, which is also what makes a shared link open to something.
+   - **Step 4 is built as far as reading** (see "4 December 2026 — Milestone 2, step 4" at the top). Next, in order: the maintainer follows "What to verify on the test copy" there and records the result; Codex designs the code screen and the conversation; then replying on the web page.
    - After any change to the server: `npm run check`, redeploy the test copy, `npm run test:smoke` against it, then the load test with `--real-time --judge-time`. Commands are in [worker/api/README.md](../worker/api/README.md).
 
 Earlier notes, kept for the record:

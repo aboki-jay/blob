@@ -188,6 +188,17 @@ Not built, each waiting on the maintainer:
 - Active, expired, stopped and unrecognized share links all show the same sign-in screen. Its wording is still open. After sign-in, Blob checks access. A live link opens the conversation. An unavailable link shows **This conversation is no longer shared.** If the check fails because the connection drops, keep the session and offer **Try again**.
 - Chat previews use the same title, **Blob · Shared conversation**, and description, **Sign in to read and reply.**, for every shared link. The preview reveals nothing about the author, website, comment or link status.
 
+### The web page: as built (4 December 2026)
+
+What the code does, for whoever builds replying. Nothing here changes a decision above. The first three points were recommended to the maintainer before building and are recorded as built, for the maintainer to overrule.
+
+- **One server.** The sharing server serves the page: the same built page at every `/t/<code>`, with the page's own files under `/assets/`. No second backend. On the real address the email-pictures Worker must make room first (see STATUS.md).
+- **Google by redirect.** The browser goes to Google and comes back to `/auth/google`. No Google script is loaded on Blob's page. The Google client needs that address listed as a redirect address, once per copy of the server.
+- **The session is a cookie scripts cannot read**, for 30 days. It is honoured only under `/api/v1/web/`, only for requests Blob's own page made, and only to read a conversation, say who is signed in, and sign out. Replying will need that list widened deliberately.
+- **Signed out, nothing is asked about the link.** The page shows the sign-in screen without contacting the server. After sign-in the server checks access before sending anything, and answers a stopped, expired, unknown or malformed link the same way.
+- **An emailed code on the web** uses the popup's requests, rules and wording. What waits in the tab is the code's reference and the address, never the digits, and it is gone when the tab closes.
+- **Not built:** replying and everything around it (below), the design for the code screen (the conversation was redrawn on 4 December from references and Blob's own comment card, not from a Figma design), and "Not you? Sign out" (a plain "Sign out" stands in).
+
 ### Reading the conversation
 
 - When a recipient opens a shared link and access is confirmed, start at the original comment, even if the conversation has many replies.
@@ -286,6 +297,8 @@ These are arithmetic from measured costs, not a test of Cloudflare.
 ## Chrome and privacy requirements
 
 - One new permission: `identity`, for Google sign-in. Still no `host_permissions`, `content_scripts` or `web_accessible_resources`. The manifest check is updated on purpose, not loosened.
+- One new manifest line, decided 4 December 2026: `externally_connectable`, naming only Blob's own web page on the build's sharing server, so that page can hand a reader over to the extension for "Open on the page" (step 5). It is not a permission and shows no install warning. Added ahead of step 5 at the maintainer's request; nothing listens to it until step 5 is built. The manifest check allows exactly that one address.
+- The web page stays, alongside the hand-off (decided the same day): a reader on a phone, or without Blob, has nowhere else to read the conversation.
 - The overlay still never calls the network. Requests go through the background, as now.
 - The sign-in session is kept in the extension's own storage, never where a website can read it.
 - The stored data gains a "shared" marker on conversations, so the schema version goes up with a migration.
@@ -311,7 +324,7 @@ Small steps, each reviewable on its own:
 1. Server and database with the access rules and their tests, and the 150-person load test (see "Capacity"). No interface yet. **Built 28 November 2026**, in `worker/api/`. Not deployed.
 2. Sign in and sign out in the extension. **Built 28 November 2026.** See "Google sign-in decisions". Not yet tried with a real Google account.
 3. Share a comment, choose its expiry, copy the link and stop sharing. **Built 4 December 2026** (drawer screens by Codex, 3 December; connection to the server, 4 December). See "Sharing from the drawer: as built". The maintainer deployed the test copy and reported on 4 December that it works there.
-4. The web page for recipients: sign in, read, reply.
+4. The web page for recipients: sign in, read, reply. **Built as far as reading, 4 December 2026** (sign-in screen by Codex; serving, sign-in and reading connected the same day). See "The web page: as built". Not deployed; replying is not built.
 5. "Open on the page" for recipients with the extension.
 6. The owner's Shared label, Save to History for recipients, account deletion and privacy documentation.
 7. **Built for the popup, 1 December 2026; not deployed.** Sign in with an emailed one-time code, for people without a Google account. A six-digit code typed into the popup or the web page; no password. See "Sign-in code decisions".

@@ -30,6 +30,8 @@ If Chrome refuses the permission, the popup says so and Blob stays usable on the
 
 The generated manifest asks for `activeTab`, `scripting`, `storage` and `identity` (which opens Google's sign-in window and nothing else), plus optional host permissions. It also carries a public `key`, which fixes the extension's ID. `npm run check:manifest` fails the build if anything broader appears or the ID changes.
 
+One line lets a web page send the extension a message: `externally_connectable`, listing exactly one address, Blob's own page for recipients on the sharing server the copy was built for (`lib/connect.ts`, from `WXT_API_URL`). It is there for "Open on the page" (Milestone 2, step 5). **Nothing listens yet**: the extension has no `onMessageExternal` handler, so a message from that page goes nowhere. The line is left out entirely when there is no sharing server, when its address is not `https` (a developer's own machine), and in the browser-test build. It is not a permission, shows no warning when installing, and gives that page no access to comments or to any website; what it does allow is for that one page to tell whether Blob is installed. The manifest check accepts the line only when it names that one address and nothing else, and fails if a build for a sharing server lacks it.
+
 ## Storage model
 
 Everything is in extension-owned `chrome.storage.local`, under these keys:
@@ -159,6 +161,15 @@ How it is tested:
 
 - The rules run against the real request handler and the real statements, with a stand-in database built on the SQLite in Node (`tests/unit/d1.ts`), which copies D1's all-or-nothing batches.
 - The 150-person load test (`tests/load/scenario.ts`) runs the scenario the maintainer agreed. In the unit tests it checks nothing is lost or doubled and that no request needs more database work than the free plan allows. The same scenario can be pointed at a running server. A separate test breaks the server on purpose to prove the load test notices.
+
+## The web page for recipients
+
+`web/recipient/` is a small React page, built by `npm run build:recipient` into `.output/recipient/` and uploaded with the sharing server as static files. It is not part of the extension.
+
+- **Serving.** The server answers `/t/<code>` and `/auth/google` with the built page and its safety headers (`worker/api/src/web.ts`); Cloudflare hands out `/assets/` directly. The page is the same for every code and the database is not touched.
+- **Talking to the server.** Only `/api/v1/web/…` on its own address (`web/recipient/api.ts`). The session is a cookie the page cannot read. The server honours it only for requests the page itself made, and only to read a conversation, say who is signed in and sign out. The extension's routes never read a cookie.
+- **Screens.** `RecipientLanding.tsx` (the sign-in screen, Codex's), `CodeEntry.tsx`, `Conversation.tsx`, and `App.tsx`, which decides between them and handles the return from Google. What people wrote is rendered as text.
+- **No inline styles or scripts.** The page's headers forbid them, so styling lives in the CSS files.
 
 ## Email pictures
 

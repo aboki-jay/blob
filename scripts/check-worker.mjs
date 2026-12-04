@@ -59,6 +59,24 @@ for (const [where, vars] of [['the real service', config.vars], ['the test copy'
   if (vars && !/^[^<>]+ <[^<>@\s]+@[^<>@\s]+>$/.test(vars.OTP_FROM ?? '')) problems.push(`OTP_FROM for ${where} should read like "Blob <no-reply@example.com>".`);
 }
 
+// The web page for recipients. The server itself must answer every address
+// except the page's own files: if Cloudflare served the page directly, it would
+// go out without the headers that keep a shared link's address private and the
+// page out of frames.
+const pageFiles = config.assets;
+if (!pageFiles || pageFiles.binding !== 'ASSETS') problems.push('The recipients\' page is not configured ("assets" with the binding "ASSETS").');
+else {
+  const first = pageFiles.run_worker_first;
+  if (!Array.isArray(first) || !first.includes('/*') || first.some((rule) => rule.startsWith('!') && rule !== '!/assets/*')) {
+    problems.push('"assets.run_worker_first" must be ["/*", "!/assets/*"]: the server answers everything but the page\'s own files.');
+  }
+  if (pageFiles.html_handling !== 'none' || pageFiles.not_found_handling !== 'none') problems.push('"assets" must set html_handling and not_found_handling to "none", so Cloudflare never serves the page by itself.');
+}
+if (test?.assets) problems.push('The test copy must not have its own "assets": it uses the real service\'s, so both serve the page the same way.');
+if (!source.includes("if (!fromOwnPage(request, url)) return refuse('forbidden');")) {
+  problems.push('The server no longer checks that a request relying on a cookie came from Blob\'s own page.');
+}
+
 // The Worker that serves the sign-in email's two pictures. It must stay what
 // it is: no logs of who fetched a picture, no address carrying the Cloudflare
 // account's name, and no address other than Blob's own.

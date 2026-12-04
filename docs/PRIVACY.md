@@ -61,6 +61,8 @@ This is not an account backup. Everything is deleted if you remove Blob or clear
 | `identity` | Opens Google's sign-in window when you choose to sign in. It gives Blob no access to your Google account. |
 | Optional access to one website | Only if you choose "Always show on …". Chrome asks you to confirm. Blob then appears on that website automatically. |
 
+One web page is allowed to send Blob a message: Blob's own page for opening a shared link, and no other website. This is for a later step, "Open on the page", and Blob does not act on any such message yet. It gives that page no access to your comments or to any website. It does let that one page tell whether Blob is installed in the browser you opened it with. A copy of Blob built without a sharing server allows no page at all.
+
 Blob never asks for access to all websites. You can turn a website off again from the popup ("Turn off for …") or in Chrome's extension settings. Turning it off removes Blob from open pages of that website and keeps your comments.
 
 ## Sharing a conversation (optional)
@@ -75,6 +77,17 @@ Nothing is uploaded when you sign in, open a conversation or open the Share pane
 - **Changing your name** in the panel changes your display name on Blob's server, and so beside everything you have shared.
 - **On this device** Blob also saves, with the conversation, the link, when it ends, and an opaque reference to your Blob account, so that someone else who signs in to Blob in the same browser is not shown your link or its controls. They can still read the conversation itself, as any guest on this device can.
 - One limit to know: deleting a shared conversation from your device does not stop its link. Press Stop sharing first.
+
+## Opening a shared link in a browser
+
+Someone who is sent a shared link opens Blob's web page, with or without the extension. Built on 4 December 2026 and not yet deployed.
+
+- **Before signing in, the page asks the server nothing about the link.** Every link shows the same sign-in screen. The page and its chat preview say nothing about the conversation, its author, the website or whether the link still works.
+- **Signing in** is the same as in the extension: Google (Blob learns an account number, which it scrambles, and a name; no email address) or a code sent by email (Resend is given the address, as described above).
+- **A cookie keeps the reader signed in**, for 30 days or until they sign out. Scripts on the page cannot read it, it is sent only to Blob's own address, and it is used for nothing but signing in. A second cookie says only that someone is probably signed in. There are no analytics or advertising cookies, so there is no cookie banner.
+- **In the tab, until it closes:** the reference of an emailed code that has not been typed in yet and the address it went to (never the code), and which link to return to after Google.
+- **The page loads only its own files** from Blob's address: no fonts, scripts or pictures from anywhere else, and it does not pass the link's address to other websites.
+- The server sends the conversation only after checking who is signed in and that the link is still shared.
 
 ## Known limitations
 

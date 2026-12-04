@@ -40,3 +40,5 @@ jobs:
       - run: npm run test:e2e:harness
       # The real built extension loaded into Chromium.
       - run: npm run test:e2e
+      # The web page for recipients, against the sharing server's code.
+      - run: npm run test:recipient

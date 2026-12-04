@@ -1,4 +1,5 @@
 import { defineConfig } from 'wxt';
+import { pagesAllowedToConnect } from './lib/connect';
 
 // Blob asks for the minimum up front:
 // - activeTab + scripting: show Blob on the current tab after a toolbar click.
@@ -17,6 +18,15 @@ import { defineConfig } from 'wxt';
 const EXTENSION_KEY =
   'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA15RP7n6Do48viaTEs7AoOj+ti/8CJd46ZVcw4HwRcfgIb14gOp/hN2kAYY8U+p46rbmAJHxeplIztZvgZO4KTtlMWZyW/vXxa0Ef7c3qV7Gz5FN/WgiZqpBHlYhm1fb/rVNbcQ6NP565wW4PMW6wbuBFpGZulU1gd2JrxFujrpODvOmK/7uulik/lKGhhaPoQmSkpiyKXUF1D5XcvtPZYV2Jtt4Re8NHnu/s8/Kv1Xpn99crKxXP3Zr9kj1VwMuOA1nTaS2j8lcDrB59qoBMQVao8s9LAIdxqJpjP6uO+/a7zEa0KDj9237d1HOltgp9AHHOfbyBDRHHBKGp6pSstwIDAQAB';
 
+// Blob's own web page for recipients (the sharing server's /t/<code>) is the
+// one page allowed to send the extension a message, so that it can later offer
+// "Open on the page". Nothing in the extension listens yet. No other website
+// can do this, and it gives the page no access to comments or to any site.
+const connectable = (mode: string) => {
+  const matches = pagesAllowedToConnect((import.meta.env as Record<string, unknown>).WXT_API_URL, mode === 'e2e');
+  return matches.length ? { externally_connectable: { matches } } : {};
+};
+
 export default defineConfig({
   modules: ['@wxt-dev/module-react'],
   // The build made for automated browser tests is marked as such, so it never
@@ -31,6 +41,7 @@ export default defineConfig({
     // The e2e build may inject into the local fixture server without a toolbar
     // click, because automated tests cannot click the browser toolbar.
     ...(mode === 'e2e' ? { host_permissions: ['http://127.0.0.1/*'] } : {}),
+    ...connectable(mode),
     action: { default_title: 'Blob' },
     icons: {
       16: 'icon/16.png',
