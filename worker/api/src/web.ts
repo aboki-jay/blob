@@ -31,6 +31,28 @@ export const PAGE_HEADERS: Record<string, string> = {
   'x-robots-tag': 'noindex, nofollow',
 };
 
+/**
+ * Blob's two public pages and the built file each one is: the home page and
+ * the privacy policy. They say what Blob is to anyone who asks, Google's and
+ * the Chrome Web Store's reviewers included, so unlike a shared link they may
+ * appear in search results. They are plain pages: no scripts run on them, they
+ * ask the server nothing, and they set and read no cookie.
+ */
+export const PUBLIC_PAGES: ReadonlyMap<string, string> = new Map([
+  ['/', '/home.html'],
+  ['/privacy', '/privacy.html'],
+]);
+
+/** Sent with a public page: its own styles, pictures and typefaces, and nothing else at all. */
+export const PUBLIC_PAGE_HEADERS: Record<string, string> = {
+  'content-type': 'text/html; charset=utf-8',
+  'cache-control': 'no-cache',
+  'content-security-policy': "default-src 'none'; style-src 'self'; img-src 'self' data:; font-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+  'referrer-policy': 'no-referrer',
+  'x-content-type-options': 'nosniff',
+  'x-frame-options': 'DENY',
+};
+
 const secure = (url: URL) => url.protocol === 'https:';
 
 /**

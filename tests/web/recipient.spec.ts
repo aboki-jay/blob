@@ -564,3 +564,74 @@ test('on a phone: the sign-in page and the conversation fit without sideways scr
   await expect(page.getByText('Is this price right?')).toBeVisible();
   expect(await fits()).toBe(true);
 });
+
+/*
+ * Blob's two public pages, at / and /privacy. They are plain pages built beside
+ * the recipients' one and served by the same handler.
+ */
+
+test('home and privacy: each leads to the other, with no script, no cookie and nothing asked of the server', async ({ page, site }) => {
+  const seen = complaints(page);
+  const fetched: string[] = [];
+  page.on('request', (request) => fetched.push(request.url()));
+
+  await page.goto(`${site.origin}/`);
+  await expect(page).toHaveTitle('Blob · Comments on any website');
+  await expect(page.getByRole('heading', { level: 1, name: 'Leave comments on any website' })).toBeVisible();
+  // What signing in with Google is for, and what Blob gets, is said on the home page itself.
+  await expect(page.getByRole('main')).toContainText('Blob asks Google for one thing: who you are');
+  await expect(page.getByRole('main')).toContainText('It does not ask for your email address');
+  await expect(page.getByRole('main').getByRole('link', { name: 'github.com/aboki-jay/blob' })).toHaveAttribute('href', 'https://github.com/aboki-jay/blob');
+
+  await page.getByRole('link', { name: 'Read the privacy policy' }).click();
+  await expect(page).toHaveURL(`${site.origin}/privacy`);
+  await expect(page).toHaveTitle('Blob · Privacy policy');
+  await expect(page.getByRole('heading', { level: 1, name: 'Privacy policy' })).toBeVisible();
+  const policy = page.getByRole('main');
+  for (const said of ['Continue with Google', 'Google’s account number', 'Resend', 'Cloudflare', 'Stop sharing', 'no analytics', 'blob@davidokunlola.com']) await expect(policy).toContainText(said);
+
+  // The footer and the name in the header both lead home.
+  await page.getByRole('contentinfo').getByRole('link', { name: 'Home' }).click();
+  await expect(page).toHaveURL(`${site.origin}/`);
+  await page.getByRole('contentinfo').getByRole('link', { name: 'Privacy policy' }).click();
+  await expect(page).toHaveURL(`${site.origin}/privacy`);
+  await page.getByRole('banner').getByRole('link', { name: 'Blob' }).click();
+  await expect(page).toHaveURL(`${site.origin}/`);
+
+  for (const path of ['/', '/privacy']) {
+    await page.goto(`${site.origin}${path}`);
+    // Nothing runs on the page, nothing is styled in place, and every picture arrived.
+    expect(await page.locator('script').count()).toBe(0);
+    expect(await page.locator('[style]').count()).toBe(0);
+    expect(await page.locator('img').evaluateAll((pictures) => pictures.filter((picture) => !(picture as HTMLImageElement).complete || (picture as HTMLImageElement).naturalWidth === 0).length)).toBe(0);
+    // Blob's own typefaces, from Blob's own address.
+    await expect(page.getByRole('heading', { level: 1 })).toHaveCSS('font-family', /Geist/);
+    expect(await page.evaluate(() => document.fonts.ready.then(() => [...document.fonts].filter((face) => face.status === 'loaded').map((face) => face.family.replace(/"/g, '')).sort()))).toEqual(['Geist', 'Inter']);
+  }
+
+  // Every file came from this address, the server's API was never asked, and no cookie exists.
+  expect(fetched.filter((address) => !address.startsWith(`${site.origin}/`) && !address.startsWith('data:'))).toEqual([]);
+  expect(site.asked).toEqual([]);
+  expect(await page.context().cookies()).toEqual([]);
+  expect(seen).toEqual([]);
+});
+
+test('home and privacy: readable with scripts switched off, and on a phone nothing runs off the side', async ({ browser, site }) => {
+  const context = await browser.newContext({ javaScriptEnabled: false, viewport: { width: 320, height: 640 } });
+  const page = await context.newPage();
+  try {
+    for (const [path, heading] of [['/', 'Leave comments on any website'], ['/privacy', 'Privacy policy']] as const) {
+      for (const width of [320, 390, 768]) {
+        await page.setViewportSize({ width, height: 640 });
+        await page.goto(`${site.origin}${path}`);
+        await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible();
+        // The widest thing on the page is no wider than the page.
+        const widest = Math.max(...(await page.locator('body *').evaluateAll((all) => all.map((one) => Math.ceil(one.getBoundingClientRect().right)))));
+        expect([path, width, widest <= width]).toEqual([path, width, true]);
+      }
+    }
+    await expect(page.getByRole('link', { name: 'Home' })).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});

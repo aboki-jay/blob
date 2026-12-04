@@ -34,6 +34,7 @@ The page someone sees when they open a shared link. Its source is `web/recipient
 | --- | --- |
 | `GET /t/<code>` | The page. The same for every code, with no database work, so it says nothing about a link. Sent with headers that limit it to its own files, keep it out of frames and keep the link's address from other websites. |
 | `GET /auth/google` | The same page, for the return from Google. |
+| `GET /`, `GET /privacy` | Blob's home page and privacy policy. Plain public pages, the same for everyone: no scripts, no cookies, no database work. Their headers allow no script and no connection at all. |
 | `GET /assets/…` | The page's own files. Cloudflare serves these without running the server. |
 | `POST /api/v1/web/sign-in/email/request`, `…/verify` | As for the extension, except that a successful sign-in sets a cookie and the answer carries no secret. |
 | `POST /api/v1/web/sign-in/google/start` | Returns Google's address to send the browser to, and sets a ten-minute cookie holding what Google's answer must match. |

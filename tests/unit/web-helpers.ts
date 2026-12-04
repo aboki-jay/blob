@@ -31,12 +31,13 @@ export function filesFrom(folder: string): NonNullable<Env['ASSETS']> {
   };
 }
 
-/** Stand-in for Cloudflare's static files holding one made-up page. */
-export const onePage = (html: string): NonNullable<Env['ASSETS']> => ({
-  fetch: async (input) =>
-    new URL(input instanceof Request ? input.url : input.toString()).pathname === '/index.html'
-      ? new Response(html, { status: 200, headers: { 'content-type': 'text/html' } })
-      : new Response('Not found', { status: 404 }),
+/** Stand-in for Cloudflare's static files holding one made-up page, and any other made-up files given by their paths. */
+export const onePage = (html: string, others: Record<string, string> = {}): NonNullable<Env['ASSETS']> => ({
+  fetch: async (input) => {
+    const files: Record<string, string> = { '/index.html': html, ...others };
+    const path = new URL(input instanceof Request ? input.url : input.toString()).pathname;
+    return Object.hasOwn(files, path) ? new Response(files[path], { status: 200, headers: { 'content-type': 'text/html' } }) : new Response('Not found', { status: 404 });
+  },
 });
 
 /** Passes a request to the server's real handler, with the test server's clock, mail stand-in and Google keys. */

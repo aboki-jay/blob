@@ -26,7 +26,7 @@ import type { Db } from './db';
 import { GoogleKeys, verifyGoogleToken } from './google';
 import { RESEND_ENDPOINT, makeCode, resendSender, signInEmail, type MailSender } from './mail';
 import { ApiStore, RULES, type Account, type Failure, type SharedConversation } from './store';
-import { GOOGLE_WAIT_MS, PAGE_HEADERS, clearCookie, cookieNames, fromOwnPage, googleAddress, readCookie, setCookie } from './web';
+import { GOOGLE_WAIT_MS, PAGE_HEADERS, PUBLIC_PAGES, PUBLIC_PAGE_HEADERS, clearCookie, cookieNames, fromOwnPage, googleAddress, readCookie, setCookie } from './web';
 import { cleanName, isChallengeId, isCode, isToken, maskEmail, parseEmail, parseNewShare, parseReply } from './validate';
 import { isId } from '../../../lib/input';
 
@@ -196,17 +196,22 @@ function present(share: SharedConversation, me: Account, origin: string) {
  * The web page for recipients. Every /t/<anything> gets the same bytes: a live
  * link, an ended one and one that never existed cannot be told apart here, and
  * nothing about the conversation is in the page. The database is not touched.
+ *
+ * Two more addresses are pages: Blob's home page at / and its privacy policy
+ * at /privacy. They are plain, public and the same for everyone, and they too
+ * touch neither the database nor a cookie.
  */
 async function page(request: Request, env: Env, url: URL): Promise<Response> {
   if (!env.ASSETS) return refuse('not-found');
+  const publicPage = PUBLIC_PAGES.get(url.pathname);
   const isPage = /^\/t\/[^/]+$/.test(url.pathname) || url.pathname === '/auth/google';
-  if (!isPage && !url.pathname.startsWith('/assets/')) return refuse('not-found');
+  if (!isPage && !publicPage && !url.pathname.startsWith('/assets/')) return refuse('not-found');
   if (request.method !== 'GET' && request.method !== 'HEAD') return refuse('method-not-allowed');
   // Cloudflare serves /assets/ itself, without running this; this line is for tests and local runs.
-  if (!isPage) return env.ASSETS.fetch(new Request(new URL(url.pathname, url.origin)));
-  const built = await env.ASSETS.fetch(new Request(new URL('/index.html', url.origin)));
+  if (!isPage && !publicPage) return env.ASSETS.fetch(new Request(new URL(url.pathname, url.origin)));
+  const built = await env.ASSETS.fetch(new Request(new URL(publicPage ?? '/index.html', url.origin)));
   if (!built.ok) return refuse('not-found');
-  return new Response(request.method === 'HEAD' ? null : built.body, { status: 200, headers: PAGE_HEADERS });
+  return new Response(request.method === 'HEAD' ? null : built.body, { status: 200, headers: publicPage ? PUBLIC_PAGE_HEADERS : PAGE_HEADERS });
 }
 
 export async function handle(request: Request, env: Env, deps: Deps = { now: Date.now }): Promise<Response> {

@@ -2,6 +2,32 @@
 
 Last updated: 4 December 2026
 
+## 4 December 2026 — a home page and a privacy policy on Blob's own address
+
+**Why.** Google will not let the production sign-in project be published ("In production") until its Branding page names a public home page and a privacy policy. Its **Publish app** button stays greyed out with "you must complete your configuration on the Branding page"; removing the logo did not change that. Google's help pages do not state the rule, but its developer forum has the same report from several people. The Chrome Web Store listing asks for a privacy policy link too. The maintainer chose to put both pages on `blob.davidokunlola.com`, served by the sharing server. **Not deployed: the pages are public only once the real service is.**
+
+**What was built.**
+
+- `web/recipient/home.html` (served at `/`) and `web/recipient/privacy.html` (served at `/privacy`), styled by `web/recipient/pages.css`. Plain pages: no scripts at all. `web/recipient/vite.config.ts` is new and builds them beside the recipients' page (`npm run build:recipient`).
+- The sharing server (`worker/api/src/index.ts`, `PUBLIC_PAGES` and `PUBLIC_PAGE_HEADERS` in `src/web.ts`) serves the two files at exactly those two addresses. They touch neither the database nor a cookie, and are the same for everyone. Their headers allow no script and no request to anything, and keep them out of frames. Unlike a shared link, they are **not** marked "keep out of search results": they are meant to be found.
+- **The home page** says what Blob is, how it works, that signing in is optional, and what "Continue with Google" gives Blob and why (Google asks for that on the home page itself). It links to the policy, the source code and the contact address.
+- **The privacy policy** is `docs/PRIVACY.md` rewritten for the public: the same facts, without the project's working notes, plus the sections Google asks for (what Blob gets from Google, what it does with it, what it keeps, who it shares it with) and how to have data deleted. It is a public statement in the maintainer's name; **the maintainer read it and approved the wording on 4 December 2026.** From now on the two change together; PRIVACY.md and AGENTS.md say so.
+
+**Deliberately left out, so the pages say nothing untrue.** No "Add to Chrome" link, because Blob is not in the store yet; add one on release. Nothing about replying on the web, because that is not built; the third card says "Open it anywhere". The landing page's "Reply in context" is Codex's and was not changed.
+
+**The look is a placeholder for Codex.** No design exists for these pages, so they reuse the sign-in screen's page, header, typefaces and purple (`landing.css`, unchanged) and the conversation view's colours, width and type sizes. New here, with nothing earlier to follow: a page footer, section headings (Geist 600, 20/28) and the name in the header being a link home.
+
+**Verified, all on this machine.**
+
+- `npm run check` passed: 315 unit tests, build, manifest check, Worker check. Four of the tests are new (`tests/unit/api-web.test.ts`): each page is served at its address and only there (`/home.html`, `/privacy/` and the like are 404); the same bytes and headers for a signed-in reader, a visitor from another site and a direct visit, with no database trip and no cookie set; headers that name no script or connection source; only GET and HEAD; a server built without the pages has none and still opens shared links.
+- `npm run test:recipient`: 22 passed, two of them new, in Chromium against the built pages and the server's own handler. Each page leads to the other; no script element, no inline style, every picture loads, both typefaces load from Blob's address; every request went to Blob's address and none to its API; no cookie; nothing blocked by the page's safety rules. With scripts switched off the pages read the same, and at 320, 390 and 768 px wide nothing runs off the side.
+- Looked at by eye in screenshots at 1280 and 390 px. The first look showed the three cards indented and uneven; that was a mistake in the stylesheet, fixed, and looked at again.
+- `npm run check:store` passed. `npm run test:e2e:harness` was not repeated: the extension did not change after its last run today (49 passed).
+
+**Not verified.** Nothing was tried on Cloudflare or against Google. Whether Google's Branding page and its reviewers accept these pages is only known once they are live.
+
+**What the maintainer does next.** Deploy the real service so the pages are public. Then in the Google Cloud Console, on Branding: home page `https://blob.davidokunlola.com/`, privacy policy `https://blob.davidokunlola.com/privacy`, authorized domain `davidokunlola.com`; save, and **Publish app** on the Audience page should become available. The same privacy address goes in the Chrome Web Store listing.
+
 ## 4 December 2026 — Google sign-in made ready for the Chrome Web Store release
 
 Asked for by the maintainer. **Nothing is deployed, nothing is published, and the real Google client does not exist yet**: making it is the maintainer's step in the Google Cloud Console, and the release cannot sign anyone in until it is filled in (see "What the maintainer does" below).

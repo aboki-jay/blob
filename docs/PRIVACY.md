@@ -1,5 +1,7 @@
 # Privacy
 
+**There are two copies of this, and they change together.** This file is the project's working record. The policy the public reads is `web/recipient/privacy.html`, served at `/privacy` on Blob's address once the real service is deployed: the same facts, without the notes about what is not built or deployed yet. A change to what Blob stores or sends is written in both before it ships.
+
 This describes what Blob actually does today: Milestone 1, plus optional signing in and sharing from Milestone 2. A comment leaves your device only when you share that conversation yourself (see "Sharing a conversation"). The public service is not running yet: sharing works only in a copy of Blob built with a sharing server's address, which today is the maintainer's test copy.
 
 ## What Blob stores
@@ -88,6 +90,8 @@ Someone who is sent a shared link opens Blob's web page, with or without the ext
 - **In the tab, until it closes:** the reference of an emailed code that has not been typed in yet and the address it went to (never the code), and which link to return to after Google.
 - **The page loads only its own files** from Blob's address: no fonts, scripts or pictures from anywhere else, and it does not pass the link's address to other websites.
 - The server sends the conversation only after checking who is signed in and that the link is still shared.
+
+Blob's home page (`/`) and privacy policy (`/privacy`) on the same address are plain pages. They run no scripts, set and read no cookie, ask the server nothing and load only their own files. As with any website, Cloudflare, which serves them, handles the request and can see the internet address it came from.
 
 ## Known limitations
 

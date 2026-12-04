@@ -125,7 +125,7 @@ describe('the page at /t/<code>', () => {
   it('serves the Google return page, and nothing at any other address', async () => {
     const server = setup();
     expect((await web(server, 'GET', '/auth/google', { site: 'cross-site' })).body.text).toBe(PAGE);
-    for (const path of ['/', '/t', '/t/', '/t/a/b', '/index.html', '/auth', '/favicon.ico']) {
+    for (const path of ['/t', '/t/', '/t/a/b', '/index.html', '/home.html', '/privacy.html', '/privacy/', '/privacy/x', '//', '/auth', '/favicon.ico']) {
       const answer = await web(server, 'GET', path, { site: 'none' });
       expect([path, answer.status, answer.body.error]).toEqual([path, 404, 'not-found']);
     }
@@ -134,6 +134,82 @@ describe('the page at /t/<code>', () => {
     const bare = createServer();
     expect((await web(bare, 'GET', '/t/some-code')).body).toEqual({ ok: false, error: 'not-found' });
     expect((await bare.call('GET', '/health')).body.ok).toBe(true);
+  });
+});
+
+describe('Blob’s home page and privacy policy', () => {
+  const HOME = '<!doctype html><title>Blob · Comments on any website</title><h1>Leave comments on any website</h1>';
+  const PRIVACY = '<!doctype html><title>Blob · Privacy policy</title><h1>Privacy policy</h1>';
+  const withPages = (over: Record<string, unknown> = {}) => setup({ ASSETS: onePage(PAGE, { '/home.html': HOME, '/privacy.html': PRIVACY }), ...over });
+
+  it('are served at / and /privacy, each its own page', async () => {
+    const server = withPages();
+    const home = await web(server, 'GET', '/', { site: 'none' });
+    const privacy = await web(server, 'GET', '/privacy', { site: 'none' });
+    expect([home.status, home.body.text]).toEqual([200, HOME]);
+    expect([privacy.status, privacy.body.text]).toEqual([200, PRIVACY]);
+    // A shared link still gets the page for recipients, not either of these.
+    expect((await web(server, 'GET', '/t/some-code', { site: 'none' })).body.text).toBe(PAGE);
+    // HEAD says the page is there without sending it.
+    const head = await pass(server, new Request(`${HOST}/privacy`, { method: 'HEAD' }));
+    expect([head.status, await head.text()]).toEqual([200, '']);
+  });
+
+  it('are the same for everyone: signed in or not, from another site or none, with nothing asked of the database and no cookie set', async () => {
+    const server = withPages();
+    const jar = await signInByEmail(server);
+    const before = server.db.total.trips;
+    for (const path of ['/', '/privacy']) {
+      const answers = [
+        await web(server, 'GET', path, { site: 'none' }),
+        await web(server, 'GET', path, { site: 'cross-site' }),
+        await web(server, 'GET', path, { jar, site: 'same-origin' }),
+      ];
+      for (const answer of answers) {
+        expect(answer.status).toBe(200);
+        expect(answer.body.text).toBe(answers[0]!.body.text);
+        expect(answer.setCookie).toEqual([]);
+        expect(Object.fromEntries(answer.headers)).toEqual(Object.fromEntries(answers[0]!.headers));
+      }
+    }
+    expect(server.db.total.trips).toBe(before);
+  });
+
+  it('are sent with headers that allow no script at all and keep them out of frames, and may be found by search', async () => {
+    for (const path of ['/', '/privacy']) {
+      const page = await web(withPages(), 'GET', path, { site: 'none' });
+      expect(page.headers.get('content-type')).toBe('text/html; charset=utf-8');
+      expect(page.headers.get('x-frame-options')).toBe('DENY');
+      expect(page.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(page.headers.get('referrer-policy')).toBe('no-referrer');
+      const policy = page.headers.get('content-security-policy')!;
+      expect(policy).toContain("default-src 'none'");
+      expect(policy).toContain("style-src 'self'");
+      expect(policy).toContain("frame-ancestors 'none'");
+      // No script may run and the page may talk to nothing: neither is named, so "none" applies.
+      expect(policy).not.toContain('script-src');
+      expect(policy).not.toContain('connect-src');
+      expect(policy).not.toContain('unsafe');
+      // Unlike a shared link, these are for anyone to find.
+      expect(page.headers.get('x-robots-tag')).toBeNull();
+      expect(page.headers.get('access-control-allow-origin')).toBeNull();
+    }
+    // A shared link is still kept out of search results.
+    expect((await web(withPages(), 'GET', '/t/some-code', { site: 'none' })).headers.get('x-robots-tag')).toContain('noindex');
+  });
+
+  it('can only be read: nothing else is at these addresses, and a server without the built pages has none', async () => {
+    const server = withPages();
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
+      expect([method, (await web(server, method, '/', { body: {} })).status]).toEqual([method, 405]);
+      expect([method, (await web(server, method, '/privacy', { body: {} })).status]).toEqual([method, 405]);
+    }
+    // Built without them (as the made-up page in the other tests is): no home page, and shared links still open.
+    const without = setup();
+    expect((await web(without, 'GET', '/', { site: 'none' })).body).toEqual({ ok: false, error: 'not-found' });
+    expect((await web(without, 'GET', '/privacy', { site: 'none' })).body).toEqual({ ok: false, error: 'not-found' });
+    expect((await web(without, 'GET', '/t/some-code', { site: 'none' })).status).toBe(200);
+    expect((await web(createServer(), 'GET', '/')).body).toEqual({ ok: false, error: 'not-found' });
   });
 });
 
