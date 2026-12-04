@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { apiUrlForBuild, apiUrlFrom, createAccountService, type AccountDeps } from '@/lib/account';
 import { handleRequest, type HandlerDeps } from '@/lib/handler';
 import { parseRequest } from '@/lib/messages';
+import { createShareService } from '@/lib/share';
 import { getPageInfo } from '@/lib/page';
 import { BlobStore, KEYS, SESSION_KEY, parseAccount, parseSettings, readData } from '@/lib/storage/store';
 import { FakeArea, anchor, id } from './helpers';
@@ -254,6 +255,7 @@ describe('requests from Blob’s screens', () => {
     const deps: HandlerDeps = {
       store: base.store,
       account: base.account,
+      share: createShareService({ store: base.store, apiUrl: '', fetch: async () => ({ status: 503, json: async () => null }), now: Date.now, newId: () => 'unused' }),
       activateTab: async () => undefined,
       disableSite: async () => undefined,
       feedback: { enabled: false, send: async () => undefined },

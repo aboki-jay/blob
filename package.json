@@ -8,6 +8,8 @@
   "scripts": {
     "dev": "wxt",
     "preview:auth": "node scripts/preview-auth.mjs",
+    "preview:share": "node scripts/preview-auth.mjs --share",
+    "test:share-ui": "playwright test -c tests/visual/share/playwright.config.ts",
     "test:auth-ui": "playwright test -c tests/visual/auth/playwright.config.ts",
     "build": "wxt build",
     "build:e2e": "wxt build --mode e2e",
@@ -24,6 +26,7 @@
     "test:load": "node scripts/load-test.ts",
     "test:smoke": "node scripts/smoke-test.ts",
     "test:email": "node scripts/email-smoke.ts",
+    "test:share": "node scripts/share-local.mjs",
     "screenshots": "wxt build && node scripts/screenshots.mjs && node scripts/popup-screenshots.mjs"
   },
   "dependencies": {

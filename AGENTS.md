@@ -12,7 +12,9 @@ npm run check               # typecheck + unit tests + build + manifest check + 
 npm run test:load -- --url http://127.0.0.1:8787   # 150-person load test against a running sharing server (see worker/api/README.md)
 npm run test:smoke -- --url http://127.0.0.1:8787  # every kind of request once, against a running sharing server; run after deploying the test copy
 npm run test:email -- --url http://127.0.0.1:8787  # email sign-in against a local server, with a local mail stand-in (see worker/api/README.md)
+npm run test:share -- --url http://127.0.0.1:8787  # the extension's sharing code against a local server (see worker/api/README.md)
 npm run test:auth-ui        # the popup's sign-in screens against their visual preview
+npm run test:share-ui       # the drawer's share panel against its visual preview
 npm run test:e2e            # browser tests, real extension (needs: npx playwright install chromium)
 npm run test:e2e:harness    # same tests, stand-in extension APIs; use if the real run cannot start
 npm run dev                 # WXT live-reload mode; not yet tried here
@@ -43,6 +45,7 @@ Details in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Keep these separate:
 | Site access | `lib/sites.ts`, `entrypoints/background.ts`, `entrypoints/popup/` | `activeTab` is temporary; lasting access is an optional per-site permission. |
 | Overlay UI | `overlay/`, `entrypoints/overlay.ts` | Lives in a Shadow Root. Sizes in px, not rem. Everything added to a page is removed on unmount. |
 | Signing in | `lib/account.ts`, wired in `entrypoints/background.ts`; screens in `entrypoints/popup/auth/` | Email codes: popup only; the digits are never stored or logged; the pending request and address live in `chrome.storage.session`, never on disk. The email is the approved template in `docs/email/`, sent by the Worker through Resend; `RESEND_API_KEY` is a Worker secret, never in the repository. Runs in the background only. Asks Google for `openid profile` and nothing more. The session's secret lives under `SESSION_KEY`, outside `KEYS`, and is never sent to the popup or the overlay. No client secret anywhere. With no `WXT_API_URL` at build time it is unavailable and makes no request. |
+| Sharing | `lib/share.ts`, wired in `entrypoints/background.ts`; panel in `overlay/share.tsx`, connected by `overlay/sharing.ts` | Uploads only on `share/create`, and only what the panel lists. Write the `pending` note before uploading and settle it by asking the server; say "rejected" only when nothing was uploaded. A share belongs to the account reference saved with it: never show its link or controls to anyone else. Refreshing never changes the owner's own messages. |
 | Shared input checks | `lib/input.ts` | Used by both the extension and the sharing server. No browser, storage or network code. |
 | Sharing server | `worker/api/` | Access rules live in the database statements in `src/store.ts`, each action one batch. Every input is checked again in `src/validate.ts`. The test-only sign-in must stay impossible on the real service; `npm run check:worker` enforces the configuration. Keep the 150-person load test passing (`npm test`). No `LIKE` or `GLOB` in statements: Cloudflare's database refuses long patterns. |
 

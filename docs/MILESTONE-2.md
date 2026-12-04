@@ -48,7 +48,7 @@ Two honest limits. A fingerprint of an email address stops Blob holding a readab
 - "Sign in with Google" in the drawer and the popup. Guest use stays exactly as it is, with no nagging.
 - An account is Blob's own record with sign-in methods attached, so the emailed code can be added later without reworking accounts.
 - The display name comes from Google at first sign-in and can be changed. No password ever reaches Blob.
-- Someone who first signs in by email code can read immediately. Before their first share or reply, ask **What name should appear beside your comments?** Save their chosen display name and return them to the pending action for confirmation. Never derive a public name from their email address.
+- Someone who first signs in by email code can read immediately, under the plain name "Blob user". Before their first share they choose a display name **inside the share panel** (see "Changing the name in the share panel"). On the recipient web page they choose it inline when they first tap **Reply** (see "Reading the conversation"). Never derive a public name from their email address.
 - Both Google and email accounts start with display-name initials. Email-only accounts use initials throughout Milestone 2, including at their first contribution. The six Blob characters are deferred beyond this milestone. Their artwork stays in Figma for future review.
 - When a Google account has a photo, offer **Use my Google photo** and explain who will see it before the person selects it. Signing in leaves the current avatar choice in place. A new account starts with initials even when Google supplies a photo. Email-only accounts have no Google photo option.
 - The saved choice follows the account across devices. Blob keeps the specific photo the person chose. A change at Google or a later sign-in leaves it in place until the person chooses a replacement or switches to initials. Earlier shared comments show the account's current choice when next displayed.
@@ -136,7 +136,7 @@ Left as they are, and worth a look:
 | Connection drops during verification | Keep the digits in the open popup and offer **Retry**. Retry the same submission: an accepted attempt completes sign-in, and a rejected attempt returns the same result and counts only once. |
 | Shared link expires during sign-in | Complete sign-in and keep the session. Recheck access before displaying any thread content. Show **This conversation is no longer shared.** Keep the title, comments and reply box private. |
 | Switch methods while waiting for a code | **Use another sign-in method** returns to the chooser. The email code keeps its original deadline while the person tries Google. Cancelling Google returns them to the pending code screen with the masked address and original deadline. If the deadline passed, show the expired state. |
-| Confirm which account will contribute | Show **Sharing as [display name]** in the Share dialog and **Replying as [display name]** beside the reply box, with **Switch account** in both places. After a switch, recheck access and show the active identity before the person explicitly shares or posts. |
+| Confirm who will contribute | In the extension's share panel, show **Sharing as [display name]** with **Change name** beside it (decided 3 December 2026, replacing "Switch account"; see "Changing the name in the share panel"). The extension is signed in as one person at a time, and someone who wants another account signs out from the popup or the profile menu. On the recipients' web page, where a browser may be signed in to the wrong account, show **Replying as [display name]**; what sits beside it is settled with step 4 (proposed: "Not you? Sign out"). |
 
 ## 2. Sharing a comment
 
@@ -151,8 +151,53 @@ Left as they are, and worth a look:
 - Once shared, the server holds the conversation. The device keeps a copy so it still shows offline, clearly marked if it could not be refreshed.
 - Uploading, uploaded and failed states are shown honestly. A failed upload keeps the comment local and offers Try again, without creating duplicates.
 
+### Changing the name in the share panel (3 December 2026)
+
+Settled with the maintainer while reviewing the share-flow wireframes. The maintainer's point: someone already signed in has no reason to switch accounts unless Blob were heading toward several accounts per person, which it is not. The name, on the other hand, is the one thing about them recipients see, and the share panel is where they notice it.
+
+- **"Change name", not "Switch account".** Beside **Sharing as [display name]**. Pressing it turns the row into a text field holding the current name, with Save and Cancel; Enter saves.
+- **The name changes everywhere.** It is the account's one display name, so it changes on everything the person has shared, earlier conversations included, the next time those are opened. The panel says so in one line. A name for one share only was considered and rejected: one person could then appear as several people to the same recipients, and the server keeps one name per account.
+- **Share waits for the name.** While the field is open, Share is switched off, so there is never doubt about which name goes out. If saving fails, the typed name stays and the panel says "Couldn't save your name. Try again."
+- **A first share uses the same panel.** For an account that has never chosen a name (still "Blob user"), the panel opens with the field already open and Share switched off until a name is saved. This replaces the separate "What name should appear beside your comments?" screen.
+- A name is one line of 1 to 60 characters, as the server already requires. Names are not unique and are not verified: anyone can type any name. The initials beside it are made from the name.
+
+For building: the server already renames an account (`PATCH /me`). The extension needs a request for it, and the stored account name on the device must follow.
+
+### Sharing from the drawer: as built (4 December 2026)
+
+What the code does, for whoever builds step 4. Nothing here changes a decision above.
+
+- **Whose share it is.** The server now gives each person an opaque, stable reference to their own account (`account.ref`, in every answer about their own account). The device saves it with each share. Someone else signing in on the same device, or a guest, sees that conversation as a local one: no link, no Stop sharing, and Share switched off while the owner's link is live.
+- **One share, however the request goes.** The device writes down that it is about to share, with the id the share will have, before it uploads. If the answer is lost it asks the server which shares exist before doing anything else. "Nothing was uploaded" is shown only when the server refused; otherwise the panel says the result could not be confirmed.
+- **What is uploaded:** the messages on the device that nobody else wrote, the cleaned page address and title, and the pin's description. Not reactions, not drafts.
+- **Other people's replies** are fetched when the conversation is opened in the drawer and kept on the device with their names. They stay after sharing ends, are counted in the panel, and go into a new link only when the owner ticks the box.
+- **The name.** Save and Enter rename the account on the server (`PATCH /me`); the device's stored name follows. The drawer also picks up a name changed on another device when it opens a conversation.
+
+Not built, each waiting on the maintainer:
+
+- **Replies the owner writes in the drawer after sharing** stay on the device. Recipients do not see them, and the panel does not say so.
+- **Deleting a shared conversation** from the device, or clearing Blob's data, does not stop its link. A link set to "Until I stop sharing" would then stay live with no control left on the device.
+- **"Clearly marked if it could not be refreshed"** (in the list above) has no screen. A conversation whose refresh failed looks the same as one that refreshed.
+- **A share that belongs to someone else on the device** shows the line "Sharing is unavailable in this build.", which is not the real reason.
+- **The Shared label in lists** (History, Activity) is step 6. Today it shows only inside the open conversation.
+
 ## 3. Receiving a shared comment
 
+### Opening a link while signed out (3 December 2026)
+
+- Active, expired, stopped and unrecognized share links all show the same sign-in screen. Its wording is still open. After sign-in, Blob checks access. A live link opens the conversation. An unavailable link shows **This conversation is no longer shared.** If the check fails because the connection drops, keep the session and offer **Try again**.
+- Chat previews use the same title, **Blob · Shared conversation**, and description, **Sign in to read and reply.**, for every shared link. The preview reveals nothing about the author, website, comment or link status.
+
+### Reading the conversation
+
+- When a recipient opens a shared link and access is confirmed, start at the original comment, even if the conversation has many replies.
+- Show up to the first three replies beneath the original comment, in conversation order, oldest first. If more remain, show their count on the button (for example, **View 1 more reply** or **View 37 more replies**). With three or fewer replies, omit the button.
+- One tap reveals all remaining replies inline, in the same order. Keep the reader’s place by showing reply 4 where the button was, directly after reply 3.
+- **Reply** beneath the original comment opens an inline text field there. Recipients can start writing while the remaining replies are collapsed. Show **Replying as [display name]** and **Post reply** beside the field.
+- If the recipient has never chosen a display name, show **Name shown with your reply** above the reply box. They can write while choosing a name. Once the name saves, keep the draft, show **Replying as [display name]**, and enable **Post reply** when the draft contains text. Only pressing **Post reply** publishes it. Later replies reuse the saved name.
+- Once Blob confirms a reply was posted, close the field and show **Reply posted.** in its place. Keep the reader’s scroll position and the current reply expansion. If their reply is out of view, offer **View reply** beside the confirmation. Selecting it reveals the remaining replies if needed and takes the reader directly to their own reply.
+- If the connection drops before Blob confirms a post, keep the full draft in the open field and show **We couldn’t confirm whether your reply was posted.** Offer **Try again**. Each retry uses the same submission ID and original text. If the first attempt succeeded, confirm that reply. Otherwise, post it once if access still allows it.
+- If the link expires while someone is writing, replace the conversation and posting controls with **This conversation is no longer shared.** If they have an unfinished reply, keep only their draft selectable in the current tab, offer **Copy draft**, and show **You can copy your draft before leaving this page.** With an empty draft, show only the ended-link message.
 - Every shared link opens the web conversation by default. After signing in, recipients can read the comments and reply in their browser. The page shows the original page's title and address and a description of the pinned element. It does not show the website itself and never a screenshot.
 - People who already have Blob can choose **Open on the page** to see the pin on the original website. Blob uses the same anchoring and "Location unavailable" behaviour as local comments.
 - Before the Chrome Web Store release, the unpacked extension ZIP is for testers. A public install prompt on the recipient page waits until Blob is available in the store.
@@ -265,7 +310,7 @@ Small steps, each reviewable on its own:
 
 1. Server and database with the access rules and their tests, and the 150-person load test (see "Capacity"). No interface yet. **Built 28 November 2026**, in `worker/api/`. Not deployed.
 2. Sign in and sign out in the extension. **Built 28 November 2026.** See "Google sign-in decisions". Not yet tried with a real Google account.
-3. Share a comment, choose its expiry, copy the link and stop sharing.
+3. Share a comment, choose its expiry, copy the link and stop sharing. **Built 4 December 2026** (drawer screens by Codex, 3 December; connection to the server, 4 December). See "Sharing from the drawer: as built". The maintainer deployed the test copy and reported on 4 December that it works there.
 4. The web page for recipients: sign in, read, reply.
 5. "Open on the page" for recipients with the extension.
 6. The owner's Shared label, Save to History for recipients, account deletion and privacy documentation.

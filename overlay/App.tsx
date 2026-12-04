@@ -9,14 +9,16 @@ import { useAnchors, useEscape, usePage } from './hooks';
 import { FeedbackDraftProvider } from './feedback';
 import { EdgeTab, sideOf } from './launcher';
 import { Leaving } from './presence';
+import { useSharing } from './sharing';
 import { NewCommentTag, ThreadTag } from './tag';
 import { Button, Notice } from './ui';
-import { Activity, History, ThreadView, Welcome, type HistoryTab } from './views';
+import { Activity, History, ThreadView, Welcome } from './views';
+import type { HistoryTab } from './history-filter';
 
 type View =
   | { name: 'activity' }
   | { name: 'history'; tab: HistoryTab }
-  | { name: 'thread'; threadId: string; from: 'activity' | 'history' | 'resolved' };
+  | { name: 'thread'; threadId: string; from: 'activity' | HistoryTab };
 
 type Mode = { kind: 'idle' } | { kind: 'select' } | { kind: 'reattach'; threadId: string };
 
@@ -100,6 +102,8 @@ function PageLayer({
   const [draft, setDraft] = useDraft(`new:${page.key}`, drafts, loaded);
   const blobRef = useRef<HTMLButtonElement>(null);
   const account = useAccount(stored.account);
+  // The share panel's link to the background, for whichever conversation the drawer has open.
+  const sharing = useSharing(view.name === 'thread' ? data.threads[view.threadId] : undefined, stored.account, account, open);
 
   // Sorted by pin number. Chrome's storage does not keep the order things were
   // saved in, so without this the pins' keyboard order would be arbitrary.
@@ -139,7 +143,7 @@ function PageLayer({
   };
 
   /** Opens a conversation in the drawer. */
-  const openThread = (threadId: string, from: 'activity' | 'history' | 'resolved' = 'activity') => {
+  const openThread = (threadId: string, from: 'activity' | HistoryTab = 'activity') => {
     setTagId(null);
     setView({ name: 'thread', threadId, from });
     setSaved(null);
@@ -268,9 +272,13 @@ function PageLayer({
     content = <Welcome account={account} onContinue={() => void send({ type: 'settings/set', settings: { onboarded: true } })} />;
   } else if (view.name === 'thread' && thread) {
     const from = view.from;
+    const returnToList = () => setView(from === 'activity' ? { name: 'activity' } : { name: 'history', tab: from });
     content = (
       <ThreadView
         key={thread.id}
+        account={account}
+        shareRecord={sharing.record}
+        shareActions={sharing.actions}
         thread={thread}
         data={data}
         page={page}
@@ -278,13 +286,13 @@ function PageLayer({
         drafts={drafts}
         loaded={loaded}
         backLabel={from === 'activity' ? 'Back to activity' : from === 'resolved' ? 'Back to Resolved' : 'Back to History'}
-        onBack={() => setView(from === 'activity' ? { name: 'activity' } : { name: 'history', tab: from === 'resolved' ? 'resolved' : 'websites' })}
+        onBack={returnToList}
         onShow={() => showOnPage(thread.id)}
         onReattach={() => {
           setOpen(false);
           setMode({ kind: 'reattach', threadId: thread.id });
         }}
-        onDeleted={() => setView(from === 'activity' ? { name: 'activity' } : { name: 'history', tab: 'websites' })}
+        onDeleted={returnToList}
       />
     );
   } else if (view.name === 'history') {
@@ -295,7 +303,7 @@ function PageLayer({
         tab={view.tab}
         onBack={() => setView({ name: 'activity' })}
         onTab={(tab) => setView({ name: 'history', tab })}
-        onOpen={(id) => openThread(id, view.tab === 'resolved' ? 'resolved' : 'history')}
+        onOpen={(id) => openThread(id, view.tab)}
         onAdd={startSelecting}
         onReopen={async (id) => (await send({ type: 'thread/status', threadId: id, status: 'open' })).ok}
       />
@@ -408,7 +416,7 @@ function PageLayer({
             theme={settings.theme}
             account={account}
             section={section}
-            onSection={(next) => setView(next === 'history' ? { name: 'history', tab: 'websites' } : { name: 'activity' })}
+            onSection={(next) => setView(next === 'history' ? { name: 'history', tab: 'all' } : { name: 'activity' })}
             onClose={closeDrawer}
           >
             {content}

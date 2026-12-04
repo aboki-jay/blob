@@ -1,6 +1,7 @@
 import { API_URL, GOOGLE_CLIENT_ID, createAccountService } from '@/lib/account';
 import { FEEDBACK_ENDPOINT, postFeedback } from '@/lib/feedback';
 import { handleRequest, type Sender } from '@/lib/handler';
+import { createShareService } from '@/lib/share';
 import { activateTab, disableSite, showOnOpenTabs, syncSites } from '@/lib/sites';
 import { BlobStore, PENDING_EMAIL_KEY, type StorageArea } from '@/lib/storage/store';
 
@@ -35,6 +36,15 @@ export default defineBackground(() => {
       : undefined,
   });
 
+  // Sharing. The only place a comment is uploaded from, and only when asked to.
+  const share = createShareService({
+    store,
+    apiUrl: browser.identity ? API_URL : '',
+    fetch: (url, init) => fetch(url, init),
+    now: Date.now,
+    newId: () => crypto.randomUUID(),
+  });
+
   browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
     // Only Blob's own popup and overlay can reach this listener; web pages cannot.
     if (sender.id !== browser.runtime.id) return false;
@@ -45,6 +55,7 @@ export default defineBackground(() => {
     void handleRequest(message, info, {
       store,
       account,
+      share,
       activateTab,
       disableSite: (pattern) => disableSite(pattern, store),
       feedback: {

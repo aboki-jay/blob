@@ -37,6 +37,17 @@ export type Request =
   | { type: 'auth/email-resend'; id: string }
   /** Popup only: check a code. The digits go to the server and are not stored. `attemptId` is reused on a retry. */
   | { type: 'auth/email-verify'; id: string; code: string; attemptId: string }
+  /**
+   * Share a conversation and get its link. The one request that uploads a
+   * comment. `days` is the choice under "Link expires": null for until stopped.
+   */
+  | { type: 'share/create'; threadId: string; days: null | 7 | 14 | 30; includeOthers: boolean }
+  /** Stop sharing: the link dies and the server's copy is deleted. */
+  | { type: 'share/stop'; threadId: string }
+  /** Bring the account and one conversation's sharing up to date. Uploads nothing. */
+  | { type: 'share/refresh'; threadId: string }
+  /** Change the account's display name, everywhere. */
+  | { type: 'account/rename'; name: string }
   /** Popup only: show Blob on a tab the person just clicked the toolbar button on. */
   | { type: 'tab/activate'; tabId: number }
   /** Popup only: stop showing Blob on a website. Saved comments are kept. */
@@ -132,6 +143,18 @@ export function parseRequest(raw: unknown): Request | null {
     case 'auth/email-verify':
       if (!isChallengeId(raw.id) || typeof raw.code !== 'string' || !/^[0-9]{6}$/.test(raw.code) || !isId(raw.attemptId)) return null;
       return { type: raw.type, id: raw.id, code: raw.code, attemptId: raw.attemptId };
+    case 'share/create':
+      if (!isId(raw.threadId) || typeof raw.includeOthers !== 'boolean') return null;
+      if (raw.days !== null && raw.days !== 7 && raw.days !== 14 && raw.days !== 30) return null;
+      return { type: raw.type, threadId: raw.threadId, days: raw.days, includeOthers: raw.includeOthers };
+    case 'share/stop':
+    case 'share/refresh':
+      return isId(raw.threadId) ? { type: raw.type, threadId: raw.threadId } : null;
+    case 'account/rename': {
+      if (typeof raw.name !== 'string') return null;
+      const name = raw.name.replace(/\s+/g, ' ').trim();
+      return name && name.length <= 60 ? { type: raw.type, name } : null;
+    }
     case 'tab/activate':
       return typeof raw.tabId === 'number' && Number.isInteger(raw.tabId) ? { type: raw.type, tabId: raw.tabId } : null;
     case 'site/disable':

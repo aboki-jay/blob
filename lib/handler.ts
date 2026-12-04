@@ -5,6 +5,7 @@
 
 import type { AccountService } from './account';
 import { parseRequest, type Response } from './messages';
+import type { ShareService } from './share';
 import type { FeedbackInput } from './feedback';
 import { cleanTitle, getPageInfo } from './page';
 import { BlobError, type BlobStore } from './storage/store';
@@ -24,6 +25,8 @@ export interface HandlerDeps {
   feedback: { enabled: boolean; send(input: FeedbackInput): Promise<void> };
   /** Signing in and out. Where no sharing server is configured, it reports itself unavailable. */
   account: AccountService;
+  /** Sharing a conversation. Unavailable where there is no sharing server. */
+  share: ShareService;
 }
 
 export async function handleRequest(raw: unknown, sender: Sender, deps: HandlerDeps): Promise<Response> {
@@ -86,6 +89,22 @@ export async function handleRequest(raw: unknown, sender: Sender, deps: HandlerD
       case 'account/sign-out':
         await deps.account.signOut();
         return { ok: true, data: null };
+      case 'share/create': {
+        const result = await deps.share.create(request.threadId, request.days, request.includeOthers);
+        // Known for certain that nothing was uploaded: said as such, apart from "could not tell".
+        if (result === 'rejected') throw new BlobError('rejected');
+        return { ok: true, data: result };
+      }
+      case 'share/stop':
+        await deps.share.stop(request.threadId);
+        return { ok: true, data: null };
+      case 'share/refresh':
+        // The account first: its name may have changed elsewhere, and it carries whose shares are whose.
+        await deps.account.refresh();
+        await deps.share.refresh(request.threadId);
+        return { ok: true, data: null };
+      case 'account/rename':
+        return { ok: true, data: { account: await deps.account.rename(request.name) } };
       // Signing in by emailed code is the popup's alone. The copy of Blob inside a
       // web page can neither send emails nor learn the address or the code.
       case 'auth/email-request':

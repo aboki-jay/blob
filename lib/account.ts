@@ -21,7 +21,7 @@
  * `entrypoints/background.ts` supplies the real ones.
  */
 
-import { BlobError, parsePendingEmail, type BlobStore } from './storage/store';
+import { BlobError, parsePendingEmail, type BlobStore, type Session } from './storage/store';
 import type { EmailChallenge, PendingEmail } from './types';
 
 export type { EmailChallenge, PendingEmail };
@@ -126,6 +126,17 @@ export interface AccountService {
   verifyEmailCode(id: string, code: string, attemptId: string): Promise<CodeResult>;
   signIn(): Promise<{ name: string }>;
   signOut(): Promise<void>;
+  /**
+   * Changes the account's display name, everywhere: on this device and beside
+   * everything this person has shared. Throws if it could not be saved.
+   */
+  rename(name: string): Promise<{ name: string }>;
+  /**
+   * Asks the server who this is and saves the answer: the name (it may have
+   * been changed on another device) and the account's reference. If the
+   * server no longer knows the session, the person is signed out here.
+   */
+  refresh(): Promise<void>;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -160,8 +171,33 @@ export function createAccountService(deps: AccountDeps): AccountService {
     if (!isRecord(body) || body.ok !== true || typeof body.token !== 'string' || !/^[A-Za-z0-9_-]{20,100}$/.test(body.token)) throw new BlobError('sign-in-failed');
     if (!account || typeof account.name !== 'string' || !account.name || typeof body.expiresAt !== 'number') throw new BlobError('sign-in-failed');
     const name = account.name.slice(0, 60);
-    await deps.store.setSession({ token: body.token, name, expiresAt: body.expiresAt });
+    const ref = typeof account.ref === 'string' ? account.ref : undefined;
+    await deps.store.setSession({ token: body.token, name, expiresAt: body.expiresAt, ...(ref ? { ref } : {}) });
     return { name };
+  }
+
+  /** A request made as the signed-in person. Null if there is nobody, or the server could not be reached. */
+  async function asMe(method: string, body?: unknown): Promise<{ session: Session; status: number; body: unknown } | null> {
+    const session = await deps.store.readSession();
+    if (!available || !session || session.expiresAt <= deps.now()) return null;
+    try {
+      const headers: Record<string, string> = { authorization: `Bearer ${session.token}` };
+      if (body !== undefined) headers['content-type'] = 'application/json';
+      const response = await deps.fetch(`${deps.apiUrl}/api/v1/me`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: timeout(15_000) });
+      return { session, status: response.status, body: await response.json().catch(() => null) };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Saves what the server says about the account: its name and its reference. */
+  async function remember(session: Session, body: unknown): Promise<string | null> {
+    const account = isRecord(body) && body.ok === true && isRecord(body.account) ? body.account : null;
+    if (!account || typeof account.name !== 'string' || !account.name) return null;
+    const name = account.name.slice(0, 60);
+    const ref = typeof account.ref === 'string' ? account.ref : session.ref;
+    if (name !== session.name || ref !== session.ref) await deps.store.setSession({ ...session, name, ...(ref ? { ref } : {}) });
+    return name;
   }
 
   async function requestEmailCode(email: string, previousId?: string): Promise<EmailChallenge> {
@@ -278,6 +314,26 @@ export function createAccountService(deps: AccountDeps): AccountService {
           inFlight = null;
         });
       return inFlight;
+    },
+
+    async rename(name) {
+      if (!available) throw new BlobError('unavailable');
+      const wanted = name.replace(/\s+/g, ' ').trim();
+      if (!wanted || wanted.length > 60) throw new BlobError('invalid');
+      const reply = await asMe('PATCH', { name: wanted });
+      if (!reply) throw new BlobError('uncertain');
+      if (reply.status === 401) await deps.store.setSession(null).catch(() => undefined);
+      const saved = reply.status === 200 ? await remember(reply.session, reply.body) : null;
+      // Not saved, or not known to be: the name here stays as it was.
+      if (!saved) throw new BlobError(reply.status >= 400 && reply.status < 500 ? 'rejected' : 'uncertain');
+      return { name: saved };
+    },
+
+    async refresh() {
+      const reply = await asMe('GET');
+      if (!reply) return;
+      if (reply.status === 401) return void (await deps.store.setSession(null).catch(() => undefined));
+      if (reply.status === 200) await remember(reply.session, reply.body);
     },
 
     async signOut() {

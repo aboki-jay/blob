@@ -316,11 +316,11 @@ function Comment({
 
   const classes = ['tag-comment', replying && 'tag-comment--replying', (given.length > 0 || choosing) && 'tag-comment--reacted'];
   return (
-    <div className={classes.filter(Boolean).join(' ')} tabIndex={0} role="group" aria-label={`Your comment: ${message.body}`}>
+    <div className={classes.filter(Boolean).join(' ')} tabIndex={0} role="group" aria-label={`${message.author ? `${message.author.name}’s reply` : 'Your comment'}: ${message.body}`}>
       <div className="tag-comment__head">
         <GuestAvatar />
         <span className="tag-comment__who">
-          <span className="tag-comment__name">You</span>
+          <span className="tag-comment__name">{message.author ? message.author.name : 'You'}</span>
           <time className="tag-comment__when" dateTime={message.createdAt} title={new Date(message.createdAt).toLocaleString()}>
             {ago(message.createdAt)}
           </time>

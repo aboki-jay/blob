@@ -11,7 +11,7 @@ Everything is JSON under `/api/v1`. Someone signed in sends their session secret
 | Request | What it does | Who may |
 | --- | --- | --- |
 | `GET /health` | Says it is up. Touches no data. | Anyone |
-| `GET /me`, `PATCH /me`, `DELETE /me` | Your display name; change it; delete your account and everything of yours on the server | Signed in |
+| `GET /me`, `PATCH /me`, `DELETE /me` | Your display name and your account's reference; change the name; delete your account and everything of yours on the server | Signed in |
 | `POST /sign-in/google` | Signs in with a note from Google (`{ idToken, nonce }`) and returns a session secret, the account's name and when the session ends | Anyone Google vouches for |
 | `POST /sign-in/email/request` | Emails a six-digit sign-in code to an address (`{ email, previousId? }`) and returns what the code screen needs: an id for the request, the masked address, when the code expires and when another may be asked for | Anyone |
 | `POST /sign-in/email/verify` | Checks a code (`{ challengeId, code, attemptId }`). Answers `accepted` (with a session), `incorrect`, `expired` or `locked` | Anyone holding the request's id |
@@ -25,6 +25,8 @@ Everything is JSON under `/api/v1`. Someone signed in sends their session secret
 | `POST /test/sign-in` | A sign-in for tests. Does not exist on the real service. | See below |
 
 Not here yet: the web page for recipients (step 4), Save to History (step 6) and the emailed code (step 7).
+
+Every answer that describes the signed-in person's own account (`/me` and the three sign-ins) is `account: { name, ref }`. `ref` is a stable, opaque reference to that account: a scramble of its id, the same at every sign-in, given to nobody else. The extension saves it beside each share so that a second person signing in on the same device is not shown the first one's link or controls. It is no use for signing in.
 
 ## Signing in with Google
 
@@ -70,6 +72,8 @@ npx wrangler dev --env test --port 8787
 # in another terminal, from the repository root:
 npm run test:email -- --url http://127.0.0.1:8787
 ```
+
+`npm run test:share -- --url http://127.0.0.1:8787` runs the extension's own sharing code against the same local server: share, a lost answer, Stop sharing, Share again, Change name, and a second person on the device (`tests/local/share-local.test.ts`). It deletes the accounts it makes. It cannot move the clock, so the moment of expiry is covered by the unit tests instead.
 
 `npm run test:email` is the mail stand-in and the test in one: it receives the emails the local server sends, reads the code from each, and walks through asking, entering, retrying, locking out, a failed delivery and a corrected address.
 

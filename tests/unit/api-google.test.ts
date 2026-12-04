@@ -84,7 +84,7 @@ describe('signing in with Google', () => {
 
     // Later, on another device. Google now has a different name for her.
     const again = await signIn(server, await google.sign(claims({ name: 'Augusta Ada King' })));
-    expect(again.body.account).toEqual({ name: 'Ada L.' });
+    expect(again.body.account).toEqual({ name: 'Ada L.', ref: expect.stringMatching(/^[0-9a-f]{24}$/) });
     const seen = await server.call('GET', `/shares/${code}`, { token: again.body.token });
     expect(seen.body.share).toMatchObject({ isOwner: true });
     expect(server.db.raw.prepare('SELECT COUNT(*) AS n FROM accounts').get()).toEqual({ n: 1 });
@@ -114,9 +114,9 @@ describe('signing in with Google', () => {
   it('uses a plain name when Google sends none or an unusable one', async () => {
     const { server } = setup();
     const none = await signIn(server, await google.sign(claims({ name: undefined })));
-    expect(none.body.account).toEqual({ name: 'Blob user' });
+    expect(none.body.account).toEqual({ name: 'Blob user', ref: expect.stringMatching(/^[0-9a-f]{24}$/) });
     const long = await signIn(server, await google.sign(claims({ sub: '777', name: 'x'.repeat(200) })));
-    expect(long.body.account).toEqual({ name: 'Blob user' });
+    expect(long.body.account).toEqual({ name: 'Blob user', ref: expect.stringMatching(/^[0-9a-f]{24}$/) });
   });
 });
 

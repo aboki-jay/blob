@@ -41,7 +41,7 @@ describe('signing in', () => {
     expect(dump).not.toContain('ada.private.identity');
     expect(dump).not.toContain(token);
     // The answer carries the name, the secret and when the sign-in ends, and no account id.
-    expect(answer.body).toEqual({ ok: true, token, account: { name: 'Ada Lovelace' }, expiresAt: START + 30 * DAY });
+    expect(answer.body).toEqual({ ok: true, token, account: { name: 'Ada Lovelace', ref: expect.stringMatching(/^[0-9a-f]{24}$/) }, expiresAt: START + 30 * DAY });
   });
 
   it('is the same account next time, and two first sign-ins at once make one account', async () => {
@@ -60,7 +60,7 @@ describe('signing in', () => {
     const [here, there] = [await server.signIn('Ada'), await server.signIn('Ada')];
     expect((await server.call('POST', '/sign-out', { token: here })).body.ok).toBe(true);
     expect((await server.call('GET', '/me', { token: here })).status).toBe(401);
-    expect((await server.call('GET', '/me', { token: there })).body.account).toEqual({ name: 'Ada' });
+    expect((await server.call('GET', '/me', { token: there })).body.account).toEqual({ name: 'Ada', ref: expect.stringMatching(/^[0-9a-f]{24}$/) });
 
     server.clock.now = START + RULES.sessionMs - 1;
     expect((await server.call('GET', '/me', { token: there })).status).toBe(200);
@@ -495,7 +495,7 @@ describe('requests in general', () => {
     expect((await server.call('PUT', '/me', { token, body: {} })).status).toBe(405);
     expect((await server.call('PATCH', '/shares', { token, body: {} })).status).toBe(405);
     // Changing the display name.
-    expect((await server.call('PATCH', '/me', { token, body: { name: '  Ada   L.  ' } })).body.account).toEqual({ name: 'Ada L.' });
+    expect((await server.call('PATCH', '/me', { token, body: { name: '  Ada   L.  ' } })).body.account).toEqual({ name: 'Ada L.', ref: expect.stringMatching(/^[0-9a-f]{24}$/) });
     expect((await server.call('PATCH', '/me', { token, body: { name: 'x'.repeat(61) } })).status).toBe(400);
   });
 });

@@ -36,15 +36,15 @@ Everything is in extension-owned `chrome.storage.local`, under these keys:
 
 | Key | Contents |
 | --- | --- |
-| `blob:data` | `{ version, threads, pages }`. A thread is one conversation: its page, pin number, status, anchor and messages (the first message is the comment, the rest are replies). A message can carry the guest's reactions, from a fixed list of six. |
+| `blob:data` | `{ version, threads, pages }`. A thread is one conversation: its page, pin number, status, anchor and messages (the first message is the comment, the rest are replies). A message can carry the guest's reactions, from a fixed list of six, and, if someone else wrote it, their name. A thread that has been shared carries where that stands (see "Sharing a conversation"). |
 | `blob:drafts` | Unsent text, keyed by `new:<page>` or `reply:<thread>`. |
 | `blob:settings` | Welcome screen dismissal, Blob position and drawer appearance (Light, Dark or System). |
 | `blob:sites` | Websites with lasting access, mirrored from Chrome. |
-| `blob:account` | Only when signed in: the display name and when the sign-in ends. |
+| `blob:account` | Only when signed in: the display name, when the sign-in ends, and the server's opaque reference for the account. |
 | `blob:pending-email` | Not in saved storage at all: in `chrome.storage.session` (the browser's memory), while an emailed sign-in code is waiting to be typed. The request and the address; never the digits. |
 | `blob:session` | Only when signed in: the session's secret. Read by the background alone; the page's copy of Blob reads every key above and never this one. |
 
-- **Versioned.** `blob:data` carries schema version 3. Version 2 added reactions. Version 3 adds appearance to the separate settings record, with Light as the default for existing installs. `migrate()` upgrades older data step by step. Data written by a *newer* Blob is never overwritten: the store refuses and the UI explains.
+- **Versioned.** `blob:data` carries schema version 4. Version 2 added reactions. Version 3 adds appearance to the separate settings record, with Light as the default for existing installs. Version 4 lets a thread carry its sharing state and a message its author; older conversations need no change. `migrate()` upgrades older data step by step. Data written by a *newer* Blob is never overwritten: the store refuses and the UI explains.
 - **One writer.** The overlay and popup never write. They send a request; the background validates it and performs it.
 - **No lost updates.** The store runs writes one after another, each as read, change, write. Two tabs saving at once both succeed.
 - **Honest failures.** If a write fails, the request fails, and the UI keeps the text and offers Try again.
@@ -126,9 +126,25 @@ For people without a Google account, in the popup only.
 - **The digits** go from the popup through the background to the server. They are not stored on the device and not logged anywhere.
 - **Retries.** The popup names each try. If the connection drops it sends the same name again and the server answers as it did the first time.
 
+## Sharing a conversation
+
+Milestone 2, step 3. The share panel in the drawer (`overlay/share.tsx`) is connected to the sharing server through the background.
+
+- **Where it runs.** In the background (`lib/share.ts`). The drawer asks with four validated requests: `share/create`, `share/stop`, `share/refresh` and `account/rename`. `overlay/sharing.ts` turns what is saved into the panel's `ShareRecord` and supplies its `ShareActions`. The session's secret never leaves the background.
+- **What is uploaded,** and only by `share/create`: the messages nobody else wrote, the page's sanitised address and title, and the anchor. Other people's earlier replies go only when the owner opts in, marked as carried over under their names.
+- **What is saved.** `thread.share` is `pending` (an upload was started; holds the id it will have), `active` (the server's link and deadline) or `ended`. Each names its owner by the account's reference, an opaque value the server gives each person for their own account, the same at every sign-in.
+- **Never a second share by accident.** `pending` is written before the upload is sent. If the answer is lost, the next attempt or the next refresh asks the server which shares exist and carries on from that: found means shared, not found means not. A second press while one is in flight joins it. The server treats a repeated id as the same share.
+- **Rejected or uncertain.** "Nothing was uploaded" is said only when the server refused or the request was never sent. No answer, or a "busy", is "could not be confirmed", and the `pending` note stays until the server has been asked.
+- **Ending.** The deadline is the server's. The drawer treats a link past its deadline as ended at once, and a refresh confirms it. Stop sharing is `DELETE` on the link; only a confirmed stop is shown as stopped.
+- **Refresh** runs when a conversation is opened in the drawer, when the drawer reopens, and after sharing or renaming. It asks who is signed in (name and reference), settles any `pending` note, and for an active share brings in other people's replies, follows their name changes and removes replies they took back. It never changes the owner's own messages and uploads nothing. What the server sends is checked like any other outside input.
+- **Other people on the device.** A share belonging to a different account, or looked at while signed out, shows as a local conversation with no link and no controls, and cannot be shared over while it is active.
+- **Not built.** Replies written in the drawer after sharing stay on the device. Deleting a shared conversation locally does not stop its link. Both are waiting on a decision (see docs/STATUS.md).
+
+How it is tested: `tests/unit/share-flow.test.ts` runs this code against the server's real request handler on a controlled clock; the "sharing:" browser tests drive the real panel against the same handler; `npm run test:share` runs it over HTTP against a Worker on the developer's machine.
+
 ## Sharing server
 
-Milestone 2, step 1. In `worker/api/`: a Cloudflare Worker with a D1 database (which is SQLite). **Built and tested. Only a test copy is deployed; the extension uses it for signing in and nothing else yet.** Its requests are listed in [worker/api/README.md](../worker/api/README.md); the decisions behind it are in [MILESTONE-2.md](MILESTONE-2.md).
+Milestone 2, step 1. In `worker/api/`: a Cloudflare Worker with a D1 database (which is SQLite). **Built and tested. Only a test copy is deployed; the extension uses it for signing in and for sharing from the drawer.** Its requests are listed in [worker/api/README.md](../worker/api/README.md); the decisions behind it are in [MILESTONE-2.md](MILESTONE-2.md).
 
 - **Who someone is.** A session secret sent with each request. The database holds only a scramble of it, and a keyed scramble of the sign-in identity (Google's account number, later an email address), never the identity itself. People sign in with Google (see "Signing in"). Tests have a test-only sign-in that the real service cannot have.
 - **Where the rules are.** In the database statements themselves (`src/store.ts`). Each action is one batch, which D1 runs as a single all-or-nothing step with nothing else in between. A reply is checked and written in the same step: is the conversation still shared, is it before the deadline, is this person within their limits, is there room. So the rules hold however many people act at the same moment, and there is no gap between checking and writing for anything to slip through.

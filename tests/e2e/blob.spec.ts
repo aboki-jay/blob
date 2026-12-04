@@ -1,6 +1,8 @@
 import { fileURLToPath } from 'node:url';
 import { HOST, ORIGIN } from './origin.mjs';
 import { test as base, chromium, expect, type BrowserContext, type Page, type Worker } from '@playwright/test';
+import { handle } from '../../worker/api/src/index';
+import { createServer } from '../unit/api-helpers';
 
 /**
  * Drives Blob in a real browser on local fixture pages. Two ways to run:
@@ -331,6 +333,61 @@ test('pages on the same website stay separate, and History groups them', async (
   await driver.open(page);
   await expect(pins(page)).toHaveCount(1);
   expect(await pinGap(page, '#hero')).toBeLessThan(3);
+});
+
+test('History filter floats over the list and Website limits results to the current origin', async ({ page, driver }, testInfo) => {
+  test.skip(!HARNESS, 'Seeds a second website in the storage stand-in.');
+  await driver.open(page);
+  await continueAsGuest(page);
+  await comment(page, '#hero', 'Review this heading');
+  await page.evaluate(async () => {
+    const key = 'blob:data';
+    const data = (await chrome.storage.local.get(key))[key];
+    const original = Object.values(data.threads)[0] as import('../../lib/types').Thread;
+    const origin = 'https://other.example';
+    data.threads.other = { ...original, id: 'other', origin, pageKey: origin + '/' };
+    await chrome.storage.local.set({ [key]: data });
+  });
+  await blob(page).click();
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  const history = drawer(page);
+  const sites = history.locator('.history-site');
+  await expect(sites).toHaveCount(2);
+  const bounds = await sites.first().boundingBox();
+  const trigger = history.getByRole('button', { name: 'Filter', exact: true });
+  await trigger.click();
+  const menu = history.getByRole('menu', { name: 'History filter' });
+  await expect(menu.getByRole('menuitemradio')).toHaveText(['All', 'Resolved', 'Website']);
+  await expect(menu).toHaveCSS('width', '206px');
+  await expect(menu).toHaveCSS('height', '156px');
+  await expect(menu.getByRole('menuitemradio').first()).toHaveCSS('font-family', /Blob Inter/);
+  expect(await sites.first().boundingBox()).toEqual(bounds);
+  await history.getByRole('heading', { name: 'History' }).hover();
+  const capture = testInfo.outputPath('history-filter.png');
+  await history.screenshot({ path: capture });
+  await testInfo.attach('History filter', { path: capture, contentType: 'image/png' });
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+  await trigger.press('ArrowDown');
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await expect(sites).toHaveCount(1);
+  await expect(sites.first()).toHaveAttribute('aria-label', HOST);
+  await history.getByRole('button', { name: 'Website', exact: true }).click();
+  await menu.getByRole('menuitemradio', { name: 'Resolved' }).click();
+  await expect(history.getByText('No resolved conversations')).toBeVisible();
+  await history.getByRole('button', { name: 'Resolved', exact: true }).click();
+  await menu.getByRole('menuitemradio', { name: 'All' }).click();
+  await expect(sites).toHaveCount(2);
+  await trigger.click();
+  await history.getByRole('heading', { name: 'History' }).click();
+  await expect(menu).toBeHidden();
+  await page.setViewportSize({ width: 320, height: 640 });
+  await trigger.click();
+  const menuBox = (await menu.boundingBox())!;
+  const drawerBox = (await history.boundingBox())!;
+  expect(menuBox.x).toBeGreaterThanOrEqual(drawerBox.x);
+  expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(drawerBox.x + drawerBox.width);
 });
 
 test('anchoring: repeated text, moved target, removed target, reattach', async ({ page, driver }) => {
@@ -2015,4 +2072,355 @@ test('email code: switching to Google while a code is pending, and the page’s 
   await page.getByRole('button', { name: 'Continue with Google' }).click();
   await expect(page.locator('.chip')).toContainText('Ada Lovelace');
   expect(await page.evaluate(() => sessionStorage.getItem('blob-harness-session'))).not.toContain('pending-email');
+});
+
+/* ---------- Sharing a conversation (Milestone 2, step 3) ---------- */
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The share panel, driven as a person would drive it, with Blob's real code
+ * behind it and the sharing server's real code answering. Each request Blob
+ * sends to the stand-in server address is caught here and handed to the
+ * server's own request handler (worker/api), with SQLite standing in for its
+ * database and a clock this test can move. Only Google is imitated.
+ *
+ * net.lose drops chosen answers after the server has acted; net.down stops
+ * requests arriving at all.
+ */
+async function sharingServer(page: Page) {
+  const server = createServer({ PUBLIC_ORIGIN: 'https://blob.example' });
+  const clock = { ahead: 0 };
+  const now = () => (server.clock.now = Date.now() + clock.ahead);
+  const net = { down: false, lose: undefined as undefined | ((call: string) => boolean), calls: [] as string[] };
+  await page.route('https://sharing.blob.test/**', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const call = request.method() + ' ' + url.pathname.replace('/api/v1', '');
+    if (request.method() !== 'OPTIONS') net.calls.push(call);
+    if (net.down) return route.abort('connectionfailed');
+    const headers: Record<string, string> = {};
+    for (const name of ['authorization', 'content-type']) {
+      const value = await request.headerValue(name);
+      if (value) headers[name] = value;
+    }
+    // A local address, as on a developer's machine: the test-only sign-in exists nowhere else.
+    const response = await handle(new Request('http://localhost' + url.pathname, { method: request.method(), headers, body: request.postData() ?? undefined }), server.env, { now });
+    const body = await response.text();
+    if (net.lose?.(call)) return route.abort('connectionfailed');
+    await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body });
+  });
+  const rows = <T,>(sql: string) => server.db.raw.prepare(sql).all() as T[];
+  return {
+    net,
+    /** Every share the server holds, oldest first. */
+    shares: () => rows<{ code: string; expiresAt: number | null; createdAt: number }>('SELECT code, expires_at AS expiresAt, created_at AS createdAt FROM shares ORDER BY created_at').map((share) => ({ ...share, url: 'https://blob.example/t/' + share.code })),
+    accountNames: () => rows<{ name: string }>('SELECT name FROM accounts ORDER BY created_at').map((account) => account.name),
+    uploads: () => net.calls.filter((call) => call === 'POST /shares').length,
+    /** Moves the server's clock to an instant. */
+    setTime: (instant: number) => void (clock.ahead = instant - Date.now()),
+    /** Someone the link was sent to, on their own device. */
+    async recipient(name: string) {
+      now();
+      const token = await server.signIn(name);
+      const code = (url: string) => url.split('/t/')[1];
+      return {
+        open: (url: string) => (now(), server.call('GET', '/shares/' + code(url), { token })),
+        reply: (url: string, body: string) => (now(), server.call('POST', '/shares/' + code(url) + '/messages', { token, body: { id: crypto.randomUUID(), body } })),
+      };
+    },
+  };
+}
+
+/** Signs in at the drawer's welcome, against the real server code. */
+async function startSharing(page: Page, driver: Driver, name = 'Ada Lovelace') {
+  const sharing = await sharingServer(page);
+  await signInSetup(page, { worker: true, name });
+  await driver.open(page);
+  await blob(page).click();
+  await drawer(page).getByRole('button', { name: 'Continue with Google' }).click();
+  await expect(page.getByText('No Blobs on this website yet')).toBeVisible();
+  return sharing;
+}
+
+async function openConversation(page: Page, text: string) {
+  if (!(await drawer(page).isVisible())) await blob(page).click();
+  await drawer(page).locator('button.activity', { hasText: text }).click();
+  await expect(drawer(page).locator('.message').first()).toContainText(text);
+}
+
+const shareButton = (page: Page) => drawer(page).getByRole('button', { name: 'Share', exact: true });
+const sheet = (page: Page) => page.locator('blob-overlay .share-sheet');
+const sheetButton = (page: Page, name: string) => sheet(page).getByRole('button', { name, exact: true });
+
+test('sharing: share and copy, Keep sharing, a reload, Stop sharing and Share again', async ({ page, driver }) => {
+  test.skip(!HARNESS, 'Answers the sharing server’s address with its real code, from the stand-in page.');
+  const sharing = await startSharing(page, driver);
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await comment(page, '#hero', 'Shared from the drawer');
+  await openConversation(page, 'Shared from the drawer');
+  await expect(drawer(page).getByText('Open · Saved on this device')).toBeVisible();
+
+  // Signing in, opening the conversation and opening the panel upload nothing.
+  await shareButton(page).click();
+  await expect(sheet(page).getByRole('heading', { name: 'Share this conversation' })).toBeVisible();
+  await expect(sheet(page).locator('.share-person')).toContainText('Ada Lovelace');
+  await expect(sheetButton(page, 'Until I stop sharing')).toHaveAttribute('aria-pressed', 'true');
+  expect(sharing.uploads()).toBe(0);
+  expect(sharing.shares()).toEqual([]);
+  expect(sharing.net.calls.join()).not.toContain('/shares');
+
+  // Share and copy link, with an impatient double click.
+  await sheetButton(page, '14 days').click();
+  await sheetButton(page, 'Share and copy link').dblclick();
+  await expect(sheet(page).getByRole('heading', { name: 'This conversation is shared' })).toBeVisible();
+  const [made] = sharing.shares();
+  expect(sharing.shares()).toHaveLength(1);
+  expect(sharing.uploads()).toBe(1);
+  // The link is the server's, the deadline is the server's, and "Copied" is true.
+  await expect(sheet(page).getByRole('textbox', { name: 'Shared link' })).toHaveValue(made!.url);
+  await expect(sheetButton(page, 'Copied')).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(made!.url);
+  expect(made!.expiresAt).toBe(made!.createdAt + 14 * DAY_MS);
+  await expect(drawer(page).getByText('Open · Shared', { exact: true })).toBeVisible();
+  const grace = await sharing.recipient('Grace Hopper');
+  const read = await grace.open(made!.url);
+  expect(read.body.messages.map((m: any) => [m.body, m.author.name])).toEqual([['Shared from the drawer', 'Ada Lovelace']]);
+  expect(read.body.share.pageUrl).toBe(ORIGIN + '/');
+  await grace.reply(made!.url, 'A reply from Grace');
+
+  // The stop confirmation, then Keep sharing: nothing changes.
+  await sheetButton(page, 'Stop sharing').click();
+  await expect(sheet(page).getByRole('heading', { name: 'Stop sharing?' })).toBeVisible();
+  await sheetButton(page, 'Keep sharing').click();
+  await expect(sheet(page).getByRole('heading', { name: 'This conversation is shared' })).toBeVisible();
+  expect((await grace.open(made!.url)).status).toBe(200);
+  expect(sharing.net.calls.filter((call) => call.startsWith('DELETE'))).toEqual([]);
+  await sheetButton(page, 'Done').click();
+  await expect(sheet(page)).toHaveCount(0);
+
+  // Reloading the page (a fresh background, nothing in memory): still shared, same link, and the reply has arrived.
+  await driver.reload(page);
+  await blob(page).click();
+  await openConversation(page, 'Shared from the drawer');
+  await expect(drawer(page).getByText('Open · Shared', { exact: true })).toBeVisible();
+  await expect(drawer(page).locator('.message')).toHaveCount(2);
+  await expect(drawer(page).locator('.message').nth(1)).toContainText('Grace Hopper');
+  await expect(drawer(page).locator('.message').nth(1)).toContainText('A reply from Grace');
+  await shareButton(page).click();
+  await expect(sheet(page).getByRole('textbox', { name: 'Shared link' })).toHaveValue(made!.url);
+  await expect(sheet(page).locator('dl')).toContainText('1 from other people');
+  expect(sharing.uploads()).toBe(1);
+
+  // Stop sharing: the link dies for everyone, the server's copy goes, the conversation stays here.
+  await sheetButton(page, 'Stop sharing').click();
+  await expect(sheet(page).getByText('1 reply from other people will be deleted too')).toBeVisible();
+  await sheetButton(page, 'Stop sharing').click();
+  await expect(sheet(page)).toHaveCount(0);
+  await expect(drawer(page).getByText('Open · No longer shared')).toBeVisible();
+  expect(sharing.shares()).toEqual([]);
+  expect((await grace.open(made!.url)).status).toBe(410);
+  await expect(drawer(page).locator('.message')).toHaveCount(2);
+
+  // Share again: a fresh link, the owner's words only unless they opt in.
+  await shareButton(page).click();
+  await expect(sheet(page).getByRole('heading', { name: 'Share again' })).toBeVisible();
+  await expect(sheet(page).locator('.share-details')).toContainText('Your comment');
+  await expect(sheet(page).locator('.share-details')).not.toContainText('Your comment and');
+  const optIn = sheet(page).getByRole('checkbox');
+  await expect(sheet(page).locator('.share-include')).toContainText('Also include 1 reply other people wrote');
+  await expect(optIn).not.toBeChecked();
+  await sheetButton(page, 'Share and copy link').click();
+  await expect(sheet(page).getByRole('heading', { name: 'This conversation is shared' })).toBeVisible();
+  const [fresh] = sharing.shares();
+  expect(fresh!.url).not.toBe(made!.url);
+  expect(fresh!.expiresAt).toBeNull();
+  await expect(sheet(page).getByRole('textbox', { name: 'Shared link' })).toHaveValue(fresh!.url);
+  expect((await grace.open(made!.url)).status).toBe(410);
+  expect((await grace.open(fresh!.url)).body.messages.map((m: any) => m.body)).toEqual(['Shared from the drawer']);
+  // Grace's earlier reply is still on this device, and is not counted as a reply to the new link.
+  await expect(sheet(page).locator('dl')).toContainText('0 from other people');
+  await expect(drawer(page).locator('.message')).toHaveCount(2);
+  // The session's secret is in nothing the page's copy of Blob was sent.
+  const token = await page.evaluate(() => JSON.parse(localStorage.getItem('blob-harness-storage') ?? '{}')['blob:session'] as string);
+  expect(token).toMatch(/^[A-Za-z0-9_-]{20,}$/);
+  expect(await drawer(page).evaluate((el, secret) => (el.getRootNode() as ShadowRoot).innerHTML.includes(secret), token)).toBe(false);
+});
+
+test('sharing: a lost answer is settled by asking the server, and a refused copy still shows the link', async ({ page, driver }) => {
+  test.skip(!HARNESS, 'Answers the sharing server’s address with its real code, from the stand-in page.');
+  const sharing = await startSharing(page, driver);
+  await comment(page, '#hero', 'Its answer will be lost');
+  await openConversation(page, 'Its answer will be lost');
+
+  // The server makes the share; the answer never arrives.
+  await shareButton(page).click();
+  sharing.net.lose = (call) => call === 'POST /shares';
+  await sheetButton(page, '7 days').click();
+  await sheetButton(page, 'Share and copy link').click();
+  await expect(sheet(page).getByRole('alert')).toContainText('The sharing result could not be confirmed. Please try again.');
+  await expect(sheet(page).getByRole('alert')).not.toContainText('Nothing was uploaded');
+  expect(sharing.shares()).toHaveLength(1);
+  await expect(drawer(page).getByText('Open · Saved on this device')).toBeVisible(); // not claimed as shared until confirmed
+  await expect(sheetButton(page, '7 days')).toHaveAttribute('aria-pressed', 'true');
+
+  // Trying again finds the share that exists rather than making another. This time the browser refuses to copy.
+  sharing.net.lose = undefined;
+  await page.evaluate(() => Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: () => Promise.reject(new DOMException('Write permission denied.', 'NotAllowedError')) }));
+  await sheetButton(page, 'Share and copy link').click();
+  await expect(sheet(page).getByRole('heading', { name: 'This conversation is shared' })).toBeVisible();
+  const [made] = sharing.shares();
+  expect(sharing.shares()).toHaveLength(1);
+  expect(sharing.uploads()).toBe(1);
+  await expect(sheet(page).getByRole('textbox', { name: 'Shared link' })).toHaveValue(made!.url);
+  await expect(sheet(page).getByText('Select the link and copy it manually.')).toBeVisible();
+  await expect(sheetButton(page, 'Copied')).toHaveCount(0);
+  await expect(sheetButton(page, 'Copy link')).toBeVisible();
+  await sheetButton(page, 'Done').click();
+
+  // A second conversation: the answer is lost, the panel is closed, and reopening the drawer settles it.
+  await page.getByRole('button', { name: 'Back to activity' }).click();
+  await page.keyboard.press('Escape');
+  await comment(page, '#intro', 'Settled by reopening');
+  await openConversation(page, 'Settled by reopening');
+  await shareButton(page).click();
+  sharing.net.lose = (call) => call === 'POST /shares';
+  await sheetButton(page, 'Share and copy link').click();
+  await expect(sheet(page).getByRole('alert')).toContainText('could not be confirmed');
+  await sheetButton(page, 'Cancel').click();
+  await expect(sheet(page)).toHaveCount(0);
+  sharing.net.lose = undefined;
+  await drawer(page).getByRole('button', { name: 'Close Blob' }).click();
+  await expect(drawer(page)).toBeHidden();
+  await blob(page).click();
+  await expect(drawer(page).getByText('Open · Shared', { exact: true })).toBeVisible();
+  expect(sharing.shares()).toHaveLength(2);
+  expect(sharing.uploads()).toBe(2);
+  await shareButton(page).click();
+  await expect(sheet(page).getByRole('textbox', { name: 'Shared link' })).toHaveValue(sharing.shares()[1]!.url);
+
+  // A request the server refuses outright is the other message: nothing was uploaded.
+  await sheetButton(page, 'Done').click();
+  await page.getByRole('button', { name: 'Back to activity' }).click();
+  await page.keyboard.press('Escape');
+  await comment(page, '#far', 'Refused by the server');
+  await openConversation(page, 'Refused by the server');
+  await page.route('https://sharing.blob.test/api/v1/shares', (route) => (route.request().method() === 'POST' ? route.fulfill({ status: 429, headers: { 'access-control-allow-origin': '*', 'content-type': 'application/json' }, body: '{"ok":false,"error":"too-many"}' }) : route.fallback()));
+  await shareButton(page).click();
+  await sheetButton(page, 'Share and copy link').click();
+  await expect(sheet(page).getByRole('alert')).toContainText('Nothing was uploaded. Your comment is still only on this device.');
+  expect(sharing.shares()).toHaveLength(2);
+  const stored = await threads(driver, page);
+  expect(stored.find((thread) => thread.messages[0].body === 'Refused by the server').share).toBeUndefined();
+});
+
+test('sharing: a first name, Change name, expiry at the deadline, and another person on this device', async ({ page, driver }) => {
+  test.skip(!HARNESS, 'Answers the sharing server’s address with its real code, from the stand-in page.');
+  const sharing = await startSharing(page, driver, 'Blob user');
+  await comment(page, '#hero', 'First conversation');
+  await comment(page, '#intro', 'Second conversation');
+  await openConversation(page, 'First conversation');
+
+  // Someone still called "Blob user" names themselves before the first share.
+  await shareButton(page).click();
+  const nameField = sheet(page).getByRole('textbox', { name: 'Sharing as' });
+  await expect(nameField).toBeFocused();
+  await expect(sheetButton(page, 'Share and copy link')).toBeDisabled();
+  await expect(sheet(page).getByText('Save your name to share.')).toBeVisible();
+  // Saving fails: the typed name stays for another try, and Share stays off.
+  sharing.net.down = true;
+  await nameField.fill('Ada L.');
+  await nameField.press('Enter');
+  await expect(sheet(page).getByRole('alert')).toHaveText('Couldn’t save your name. Try again.');
+  await expect(nameField).toHaveValue('Ada L.');
+  await expect(sheetButton(page, 'Share and copy link')).toBeDisabled();
+  expect(sharing.accountNames()).toEqual(['Blob user']);
+  sharing.net.down = false;
+  await nameField.press('Enter');
+  await expect(sheet(page).locator('.share-person')).toContainText('Ada L.');
+  await expect(sheetButton(page, 'Share and copy link')).toBeEnabled();
+  expect(sharing.accountNames()).toEqual(['Ada L.']);
+  await expect(drawer(page).getByLabel('Profile: Ada L.')).toBeAttached();
+  // Cancel throws the edit away.
+  await sheetButton(page, 'Change name').click();
+  await expect(sheetButton(page, 'Share and copy link')).toBeDisabled();
+  await nameField.fill('Never saved');
+  await sheetButton(page, 'Cancel').click();
+  await expect(sheet(page).locator('.share-person')).toContainText('Ada L.');
+  expect(sharing.accountNames()).toEqual(['Ada L.']);
+  expect(sharing.uploads()).toBe(0);
+
+  // Shared for 7 days.
+  await sheetButton(page, '7 days').click();
+  await sheetButton(page, 'Share and copy link').click();
+  await expect(sheet(page).getByRole('heading', { name: 'This conversation is shared' })).toBeVisible();
+  const [made] = sharing.shares();
+  expect(made!.expiresAt).toBe(made!.createdAt + 7 * DAY_MS);
+  const grace = await sharing.recipient('Grace Hopper');
+  expect((await grace.open(made!.url)).body.messages[0].author.name).toBe('Ada L.');
+  await sheetButton(page, 'Done').click();
+
+  // The name is changed from another conversation's panel (Save, this time), and shows on the earlier share.
+  await page.getByRole('button', { name: 'Back to activity' }).click();
+  await openConversation(page, 'Second conversation');
+  await shareButton(page).click();
+  await sheetButton(page, 'Change name').click();
+  await nameField.fill('Ada Lovelace');
+  await sheetButton(page, 'Save').click();
+  await expect(sheet(page).locator('.share-person')).toContainText('Ada Lovelace');
+  const renamed = await grace.open(made!.url);
+  expect([renamed.body.share.owner.name, renamed.body.messages[0].author.name]).toEqual(['Ada Lovelace', 'Ada Lovelace']);
+  expect(sharing.uploads()).toBe(1); // renaming and looking shared nothing more
+  await page.keyboard.press('Escape');
+  await expect(sheet(page)).toHaveCount(0);
+
+  // Reading and replying just before the end do not move the deadline; at the deadline it is over.
+  sharing.setTime(made!.expiresAt! - 60_000);
+  expect((await grace.reply(made!.url, 'Just in time')).status).toBe(200);
+  expect((await grace.open(made!.url)).body.share.expiresAt).toBe(made!.expiresAt);
+  await page.getByRole('button', { name: 'Back to activity' }).click();
+  await openConversation(page, 'First conversation');
+  await expect(drawer(page).locator('.message')).toHaveCount(2);
+  await expect(drawer(page).getByText('Open · Shared', { exact: true })).toBeVisible();
+  sharing.setTime(made!.expiresAt!);
+  expect((await grace.open(made!.url)).status).toBe(410);
+  // Reopening the drawer learns it has ended. The conversation, and the reply that came in, stay on the device.
+  await drawer(page).getByRole('button', { name: 'Close Blob' }).click();
+  await expect(drawer(page)).toBeHidden();
+  await blob(page).click();
+  await expect(drawer(page).getByText('Open · No longer shared')).toBeVisible();
+  await expect(drawer(page).locator('.message')).toHaveCount(2);
+
+  // Share again, this time opting in to carry Grace's reply over.
+  await shareButton(page).click();
+  await expect(sheet(page).getByRole('heading', { name: 'Share again' })).toBeVisible();
+  await sheet(page).getByRole('checkbox').check();
+  await sheetButton(page, 'Share and copy link').click();
+  await expect(sheet(page).getByRole('heading', { name: 'This conversation is shared' })).toBeVisible();
+  const fresh = sharing.shares().at(-1)!;
+  expect(fresh.url).not.toBe(made!.url);
+  expect((await grace.open(made!.url)).status).toBe(410);
+  expect((await grace.open(fresh.url)).body.messages.map((m: any) => [m.body, m.author.name, m.carried])).toEqual([
+    ['First conversation', 'Ada Lovelace', false],
+    ['Just in time', 'Grace Hopper', true],
+  ]);
+  await sheetButton(page, 'Done').click();
+
+  // Ada signs out; someone else signs in on this device. They get none of Ada's controls.
+  await drawer(page).getByLabel('Profile: Ada Lovelace').click();
+  await drawer(page).getByRole('button', { name: 'Sign out' }).click();
+  await expect(drawer(page).getByText('Open · Saved on this device')).toBeVisible();
+  await page.evaluate(() => void ((globalThis as any).__blobHarness.signIn.name = 'Alan Turing'));
+  await drawer(page).getByRole('button', { name: 'Sign in with Google' }).click();
+  await expect(drawer(page).getByLabel('Profile: Alan Turing')).toBeAttached();
+  await drawer(page).getByLabel('Profile: Alan Turing').click(); // closes the menu
+  await expect(drawer(page).getByText('Open · Saved on this device')).toBeVisible();
+  await shareButton(page).click();
+  await expect(sheet(page).getByRole('heading', { name: 'Share this conversation' })).toBeVisible();
+  await expect(sheetButton(page, 'Share and copy link')).toBeDisabled();
+  await expect(sheet(page).getByRole('textbox', { name: 'Shared link' })).toHaveCount(0);
+  await expect(sheetButton(page, 'Stop sharing')).toHaveCount(0);
+  expect(await drawer(page).evaluate((el, url) => (el.getRootNode() as ShadowRoot).innerHTML.includes(url), fresh.url)).toBe(false);
+  expect(sharing.shares().at(-1)!.url).toBe(fresh.url); // Ada's link is untouched
+  expect(sharing.accountNames()).toEqual(['Ada Lovelace', 'Grace Hopper', 'Alan Turing']);
 });

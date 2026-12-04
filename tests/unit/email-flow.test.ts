@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createAccountService, type AccountDeps, type PendingEmail } from '@/lib/account';
 import { handleRequest, type HandlerDeps } from '@/lib/handler';
 import { parseRequest } from '@/lib/messages';
+import { createShareService } from '@/lib/share';
 import { getPageInfo } from '@/lib/page';
 import { BlobStore, KEYS, PENDING_EMAIL_KEY, SESSION_KEY, parsePendingEmail, parseSettings, readData } from '@/lib/storage/store';
 import { handle } from '../../worker/api/src/index';
@@ -53,7 +54,8 @@ function setup() {
     },
   };
   const account = createAccountService(deps);
-  const handlerDeps: HandlerDeps = { store, account, activateTab: async () => undefined, disableSite: async () => undefined, feedback: { enabled: false, send: async () => undefined } };
+  const share = createShareService({ store, apiUrl: deps.apiUrl, fetch: deps.fetch, now: deps.now, newId: () => crypto.randomUUID() });
+  const handlerDeps: HandlerDeps = { store, account, share, activateTab: async () => undefined, disableSite: async () => undefined, feedback: { enabled: false, send: async () => undefined } };
   /** What the popup does: a message to the background. Throws as the popup's service does when the answer is not ok. */
   const ask = async <T = any>(message: Record<string, unknown>, sender = popup): Promise<T> => {
     const reply = await handleRequest(message, sender, handlerDeps);
@@ -83,7 +85,7 @@ describe('signing in with an emailed code', () => {
     // The background holds the session; the welcome screen is answered; the request is cleared.
     expect(await t.status()).toEqual({ available: true, account: { name: 'Blob user' }, failed: false, pendingEmail: null });
     expect(parseSettings(t.area.items[KEYS.settings]).onboarded).toBe(true);
-    expect(t.area.items[KEYS.account]).toEqual({ name: 'Blob user', expiresAt: t.server.clock.now + RULES.sessionMs });
+    expect(t.area.items[KEYS.account]).toEqual({ name: 'Blob user', expiresAt: t.server.clock.now + RULES.sessionMs, ref: expect.stringMatching(/^[0-9a-f]{24}$/) });
     expect(typeof t.area.items[SESSION_KEY]).toBe('string');
     expect(t.memory.value).toBeNull();
     // And the session is real: the server knows it.

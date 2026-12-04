@@ -1,6 +1,6 @@
 # Privacy
 
-This describes what Blob actually does today: Milestone 1, plus optional signing in from Milestone 2. Sharing is not built, so no comment leaves your device.
+This describes what Blob actually does today: Milestone 1, plus optional signing in and sharing from Milestone 2. A comment leaves your device only when you share that conversation yourself (see "Sharing a conversation"). The public service is not running yet: sharing works only in a copy of Blob built with a sharing server's address, which today is the maintainer's test copy.
 
 ## What Blob stores
 
@@ -20,7 +20,7 @@ The one thing Blob loads from the web is a website's own icon, to show beside it
 
 ## Signing in (optional)
 
-You can use Blob without ever signing in. Signing in exists so that, later, you can share a comment if you choose to. **Signing in sends none of your comments anywhere.** A copy of Blob that was built without a sharing server shows signing in switched off and sends nothing at all.
+You can use Blob without ever signing in. Signing in exists so that you can share a comment if you choose to. **Signing in sends none of your comments anywhere.** A copy of Blob that was built without a sharing server shows signing in switched off and sends nothing at all.
 
 If you choose "Continue with Google":
 
@@ -63,6 +63,19 @@ This is not an account backup. Everything is deleted if you remove Blob or clear
 
 Blob never asks for access to all websites. You can turn a website off again from the popup ("Turn off for …") or in Chrome's extension settings. Turning it off removes Blob from open pages of that website and keeps your comments.
 
+## Sharing a conversation (optional)
+
+Nothing is uploaded when you sign in, open a conversation or open the Share panel. A conversation is uploaded when you press **Share and copy link** in its panel, and only that conversation.
+
+- **What is sent** is what the panel lists: your comment and your own replies with their times, the page's address with secrets removed (the same cleaned address Blob saves) and its title, and the saved description of the element the pin is on. Reactions, drafts, other conversations, the page's contents and screenshots are never sent.
+- **Who can read it.** Anyone who has the link and signs in to Blob. Your display name is shown beside your words.
+- **How long.** Until you press Stop sharing, or for 7, 14 or 30 days if you choose. The time counts from when the link is made; opening it or replying does not extend it. When it ends, the link stops working and the server's copy is deleted, other people's replies included. Your own conversation stays on your device.
+- **Replies from other people** are fetched when you open the conversation and kept on your device with the name they were written under. After sharing ends they stay on your device. If you share again they are left out unless you tick the box that includes them, and then they are shown under their writers' names without those people being asked.
+- **Replies you write in the drawer after sharing** stay on your device; they are not added to the shared copy.
+- **Changing your name** in the panel changes your display name on Blob's server, and so beside everything you have shared.
+- **On this device** Blob also saves, with the conversation, the link, when it ends, and an opaque reference to your Blob account, so that someone else who signs in to Blob in the same browser is not shown your link or its controls. They can still read the conversation itself, as any guest on this device can.
+- One limit to know: deleting a shared conversation from your device does not stop its link. Press Stop sharing first.
+
 ## Known limitations
 
 - Blob's interface is drawn inside the page you are viewing. A Shadow Root keeps the styles apart, but it is not a security boundary: scripts running on that page could read what Blob shows there, including your comments on that page.
@@ -72,4 +85,4 @@ Blob never asks for access to all websites. You can turn a website off again fro
 
 ## Later milestones
 
-Sharing and rooms will mean sending chosen content to the sharing server. That will always be an explicit action on a specific conversation, and this document will change before any such feature ships.
+Rooms will mean sending chosen content to the sharing server, as sharing a conversation does now. That will always be an explicit action, and this document will change before any such feature ships.

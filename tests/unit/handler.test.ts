@@ -21,7 +21,10 @@ function setup() {
       requestEmailCode: vi.fn(async () => ({ id: 'challenge-0123456789', maskedEmail: 'a•••@example.com', expiresAt: 1, resendAt: 1 })),
       resendEmailCode: vi.fn(async () => ({ id: 'challenge-0123456789', maskedEmail: 'a•••@example.com', expiresAt: 1, resendAt: 1 })),
       verifyEmailCode: vi.fn(async () => 'accepted' as const),
+      rename: vi.fn(async (name: string) => ({ name })),
+      refresh: vi.fn(async () => undefined),
     },
+    share: { create: vi.fn(async () => 'rejected' as const), stop: vi.fn(async () => undefined), refresh: vi.fn(async () => undefined) },
   };
   return { area, deps };
 }

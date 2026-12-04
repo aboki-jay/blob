@@ -19,6 +19,7 @@ import {
   type BlobSettings,
   type Drafts,
   type EnabledSites,
+  type PageRecord,
   type PendingEmail,
   type Reaction,
   type Thread,
@@ -64,7 +65,11 @@ export type ErrorCode =
   | 'send-failed'
   /** Signing in: the person closed Google's window, or it did not work. */
   | 'cancelled'
-  | 'sign-in-failed';
+  | 'sign-in-failed'
+  /** Sharing: it is certain nothing was uploaded. */
+  | 'rejected'
+  /** Sharing: the request may or may not have taken effect; ask again before assuming either. */
+  | 'uncertain';
 
 export class BlobError extends Error {
   constructor(
@@ -89,6 +94,10 @@ const MIGRATIONS: Record<number, Migration> = {
   1: (data) => ({ ...data, version: 2 }),
   // Theme lives in the settings key. Older settings acquire Light in parseSettings.
   2: (data) => ({ ...data, version: 3 }),
+  // Version 4 lets a conversation carry where it stands with sharing, and a
+  // message say who else wrote it. Conversations saved before were never
+  // shared and are all the owner's own, so nothing in them needs changing.
+  3: (data) => ({ ...data, version: 4 }),
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -148,7 +157,9 @@ export function parseSites(raw: unknown): EnabledSites {
 
 export function parseAccount(raw: unknown): AccountInfo | null {
   if (!isRecord(raw) || typeof raw.name !== 'string' || !raw.name || typeof raw.expiresAt !== 'number') return null;
-  return { name: raw.name.slice(0, 60), expiresAt: raw.expiresAt };
+  const account: AccountInfo = { name: raw.name.slice(0, 60), expiresAt: raw.expiresAt };
+  if (typeof raw.ref === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(raw.ref)) account.ref = raw.ref;
+  return account;
 }
 
 /**
@@ -341,6 +352,30 @@ export class BlobStore {
     });
   }
 
+  /** One conversation as it is saved now, or null. */
+  async getThread(threadId: string): Promise<Thread | null> {
+    return migrate(await this.read(KEYS.data)).threads[threadId] ?? null;
+  }
+
+  /** The saved record of a page (its sanitised address and title), or null. */
+  async readPage(pageKey: string): Promise<PageRecord | null> {
+    return migrate(await this.read(KEYS.data)).pages[pageKey] ?? null;
+  }
+
+  /**
+   * Changes one conversation in place, as one step with everything else that
+   * writes. Used for its sharing state and for replies brought back from the
+   * server. Throws 'not-found' if the conversation has been deleted meanwhile.
+   */
+  updateThread(threadId: string, change: (thread: Thread) => void): Promise<Thread> {
+    return this.mutate((data) => {
+      const thread = data.threads[threadId];
+      if (!thread) throw new BlobError('not-found');
+      change(thread);
+      return thread;
+    });
+  }
+
   /** Saves unsent text. Empty text removes the draft. */
   setDraft(key: string, text: string): Promise<void> {
     return this.enqueue(async () => {
@@ -368,7 +403,7 @@ export class BlobStore {
   setSession(session: Session | null): Promise<void> {
     return this.enqueue(() =>
       this.write({
-        [KEYS.account]: session ? { name: session.name, expiresAt: session.expiresAt } : null,
+        [KEYS.account]: session ? { name: session.name, expiresAt: session.expiresAt, ...(session.ref ? { ref: session.ref } : {}) } : null,
         [SESSION_KEY]: session ? session.token : null,
       }),
     );

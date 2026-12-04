@@ -131,7 +131,7 @@ describe('entering the code', () => {
     const server = setup();
     const { challenge, code } = await ask(server);
     const reply = await verify(server, challenge.id, code);
-    expect(reply.body).toEqual({ ok: true, result: 'accepted', token: expect.stringMatching(/^[A-Za-z0-9_-]{40,}$/), account: { name: 'Blob user' }, expiresAt: START + RULES.sessionMs });
+    expect(reply.body).toEqual({ ok: true, result: 'accepted', token: expect.stringMatching(/^[A-Za-z0-9_-]{40,}$/), account: { name: 'Blob user', ref: expect.stringMatching(/^[0-9a-f]{24}$/) }, expiresAt: START + RULES.sessionMs });
     expect((await server.call('GET', '/me', { token: reply.body.token })).body).toMatchObject({ ok: true, account: { name: 'Blob user' } });
     // The display name is never made from the address.
     expect(JSON.stringify(server.db.raw.prepare('SELECT * FROM accounts').all())).not.toMatch(/ada/i);
@@ -148,7 +148,7 @@ describe('entering the code', () => {
     server.clock.now += 2 * MINUTE;
     const again = await ask(server, 'ada@example.COM');
     const second = await verify(server, again.challenge.id, again.code);
-    expect(second.body.account).toEqual({ name: 'Ada L.' });
+    expect(second.body.account).toEqual({ name: 'Ada L.', ref: (await server.call('GET', '/me', { token })).body.account.ref }); // the same account, so the same reference
     expect((await server.call('GET', `/shares/${shareCode}`, { token: second.body.token })).body.share).toMatchObject({ isOwner: true });
     expect(count(server, 'accounts')).toBe(1);
   });

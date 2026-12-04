@@ -129,6 +129,16 @@ export function testSignInAllowed(env: Env, url: URL): boolean {
   return url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname.startsWith('blob-api-test.');
 }
 
+/**
+ * A stable, opaque reference to an account, given only to that account's own
+ * owner. A device uses it to tell which signed-in person a share belongs to,
+ * so that a second person using the same browser is never shown the first
+ * one's controls. It is a scramble of the account's id, not the id, and is no
+ * use for signing in or for finding anyone.
+ */
+const accountRef = async (id: string) => (await sha256(`blob-account-ref:${id}`)).slice(0, 24);
+const mine = async (account: Account) => ({ name: account.name, ref: await accountRef(account.id) });
+
 const isLocal = (url: URL) => url.hostname === 'localhost' || url.hostname === '127.0.0.1';
 
 /**
@@ -196,7 +206,7 @@ export async function handle(request: Request, env: Env, deps: Deps = { now: Dat
       if (!name || typeof subject !== 'string' || !/^[\w.-]{1,80}$/.test(subject)) return refuse('invalid');
       const identity = { fingerprint: await fingerprint(env.FINGERPRINT_KEY ?? 'test-only-key', 'test', subject), kind: 'test', name };
       const session = unless(await store.signIn(identity, now));
-      return ok({ token: session.token, account: { name: session.account.name }, expiresAt: now + RULES.sessionMs });
+      return ok({ token: session.token, account: await mine(session.account), expiresAt: now + RULES.sessionMs });
     }
 
     if (path.length === 2 && path[0] === 'sign-in' && path[1] === 'google') {
@@ -216,7 +226,7 @@ export async function handle(request: Request, env: Env, deps: Deps = { now: Dat
       // The name is used the first time only; after that the account keeps its own.
       const identity = { fingerprint: await fingerprint(env.FINGERPRINT_KEY, 'google', who.subject), kind: 'google', name: cleanName(who.name) ?? 'Blob user' };
       const session = unless(await store.signIn(identity, now));
-      return ok({ token: session.token, account: { name: session.account.name }, expiresAt: now + RULES.sessionMs });
+      return ok({ token: session.token, account: await mine(session.account), expiresAt: now + RULES.sessionMs });
     }
 
     if (path.length === 3 && path[0] === 'sign-in' && path[1] === 'email' && (path[2] === 'request' || path[2] === 'verify')) {
@@ -265,7 +275,7 @@ export async function handle(request: Request, env: Env, deps: Deps = { now: Dat
       // The name is a plain one, never made from the address. They choose their own before first sharing or replying.
       const session = unless(await store.signIn({ fingerprint: tried.fingerprint, kind: 'email', name: 'Blob user' }, now));
       await store.recordCodeSession(challengeId, attemptId, await sha256(session.token), tried.sessionHash);
-      return ok({ result: 'accepted', token: session.token, account: { name: session.account.name }, expiresAt: now + RULES.sessionMs });
+      return ok({ result: 'accepted', token: session.token, account: await mine(session.account), expiresAt: now + RULES.sessionMs });
     }
 
     // Everything below needs someone signed in.
@@ -275,12 +285,12 @@ export async function handle(request: Request, env: Env, deps: Deps = { now: Dat
     if (!me) return refuse('unauthorized');
 
     if (path.length === 1 && path[0] === 'me') {
-      if (method === 'GET') return ok({ account: { name: me.name } });
+      if (method === 'GET') return ok({ account: await mine(me) });
       if (method === 'PATCH') {
         const name = cleanName(((await readJson(request, MAX_BODY.other)) as { name?: unknown })?.name);
         if (!name) return refuse('invalid');
         await store.rename(me.id, name);
-        return ok({ account: { name } });
+        return ok({ account: await mine({ ...me, name }) });
       }
       if (method === 'DELETE') {
         await store.deleteAccount(me.id);

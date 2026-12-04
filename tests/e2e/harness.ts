@@ -10,6 +10,7 @@
 
 import { createAccountService, type AccountService } from '@/lib/account';
 import { handleRequest } from '@/lib/handler';
+import { createShareService, type ShareService } from '@/lib/share';
 import { BlobError, BlobStore, PENDING_EMAIL_KEY, type StorageArea } from '@/lib/storage/store';
 
 type Listener = (...args: any[]) => void;
@@ -59,6 +60,13 @@ const harness = {
     windows: [] as string[],
     /** What the stand-in server was sent. */
     serverCalls: [] as { url: string; method: string; body?: unknown; authorization?: string }[],
+    /**
+     * With this on, requests to the sharing server really leave the page, and
+     * the test answers them with the sharing server's real code (see "sharing"
+     * in blob.spec.ts). Only Google is still stood in for: its sign-in becomes
+     * the server's test-only sign-in, under `name`.
+     */
+    worker: false,
   },
   /**
    * Signing in by emailed code. A local mail stand-in: `inbox` holds every
@@ -153,6 +161,21 @@ function standInEmailServer(url: string, body: Record<string, any>): { status: n
   return { status: 200, body: { ok: true, result, token: 'stand-in-session-secret-0123456789', account: { name: 'Blob user' }, expiresAt: now + 30 * 24 * 60 * 60 * 1000 } };
 }
 
+type Init = { method: string; headers: Record<string, string>; body?: string };
+/** A request that really leaves the page, for the test to answer with the sharing server's own code. */
+async function viaWorker(url: string, init: Init) {
+  const google = url.endsWith('/sign-in/google');
+  const name = harness.signIn.name;
+  const response = await fetch(google ? url.replace('/sign-in/google', '/test/sign-in') : url, {
+    method: init.method,
+    headers: init.headers,
+    body: google ? JSON.stringify({ name, subject: name.toLowerCase().replace(/\W+/g, '-') }) : init.body,
+  });
+  return { status: response.status, json: () => response.json() };
+}
+const noteCall = (url: string, init: Init) =>
+  harness.signIn.serverCalls.push({ url, method: init.method, body: init.body ? JSON.parse(init.body) : undefined, authorization: init.headers.authorization });
+
 const REDIRECT = 'https://blob-harness.chromiumapp.org/';
 let accountService: AccountService | undefined;
 /** Made on first use, so a test can set `harness.signIn` before the page asks. */
@@ -172,7 +195,8 @@ const account = (): AccountService =>
     },
     pending: { read: () => memory.get(PENDING_EMAIL_KEY), write: (value) => memory.set(PENDING_EMAIL_KEY, value) },
     fetch: async (url, init) => {
-      harness.signIn.serverCalls.push({ url, method: init.method, body: init.body ? JSON.parse(init.body) : undefined, authorization: init.headers.authorization });
+      noteCall(url, init);
+      if (harness.signIn.worker) return viaWorker(url, init);
       if (url.includes('/sign-in/email/')) {
         const answer = standInEmailServer(url, JSON.parse(init.body ?? '{}'));
         // The server has decided; then the answer is lost on its way back.
@@ -184,6 +208,21 @@ const account = (): AccountService =>
         ? { ok: true, token: 'stand-in-session-secret-0123456789', account: { name: harness.signIn.name }, expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000 }
         : { ok: true };
       return { status: 200, json: async () => body };
+    },
+  }));
+
+let shareService: ShareService | undefined;
+/** Sharing: Blob's real code. It reaches a server only where a test has put the real one behind it. */
+const share = (): ShareService =>
+  (shareService ??= createShareService({
+    store,
+    apiUrl: harness.signIn.available ? 'https://sharing.blob.test' : '',
+    now: Date.now,
+    newId: () => crypto.randomUUID(),
+    fetch: async (url, init) => {
+      noteCall(url, init);
+      if (!harness.signIn.worker) throw new TypeError('Failed to fetch');
+      return viaWorker(url, init);
     },
   }));
 
@@ -206,6 +245,7 @@ const fake = {
         {
           store,
           account: account(),
+          share: share(),
           activateTab: async () => undefined,
           disableSite: async (pattern) => {
             harness.granted = harness.granted.filter((p) => p !== pattern);

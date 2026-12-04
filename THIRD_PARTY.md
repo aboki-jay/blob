@@ -1,5 +1,9 @@
 # Third-party material
 
+The Share drawer’s share, globe and location-pin glyphs in `assets/icons/` are exported from the project’s [Share flow](https://www.figma.com/design/Fcy1Fpb2zNZALUhRbNjkUC/Blob?node-id=475-5024).
+
+The History filter uses the layout-dashboard, refresh-ccw-dot and app-window glyphs and divider from the [History filter design](https://www.figma.com/design/Fcy1Fpb2zNZALUhRbNjkUC/Blob?node-id=468-4265). The glyphs use the same Lucide attribution as the other interface icons below.
+
 Blob's own code is MIT licensed (see [LICENSE](LICENSE)). The built extension also includes the following.
 
 | What | Where | Licence |
