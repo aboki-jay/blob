@@ -8,7 +8,7 @@ This describes what Blob actually does today: Milestone 1, plus optional signing
 
 - Your comments and replies, with ids, timestamps and open/resolved status.
 - For each page you commented on: its address with secrets removed (see below), its title, and a short path label.
-- For each comment, a small description of the element it is pinned to: a CSS path, the tag, up to 80 characters of the element's text, the nearest heading, a few attributes, up to three class names, and the pin's position inside the element.
+- For each comment, a small description of the element it is pinned to, or of each element when it is pinned to several: a CSS path, the tag, up to 80 characters of the element's text, the nearest heading, a few attributes, up to three class names, and the pin's position inside the element.
 - Text you have typed into Blob but not yet posted (drafts).
 - Where you left the Blob button, whether you dismissed the welcome screen, and which websites you chose "Always show" for.
 
