@@ -964,6 +964,7 @@ textarea::placeholder {
   position: fixed;
   inset: 0;
   cursor: crosshair;
+  user-select: none;
 }
 
 .outline {
@@ -995,6 +996,15 @@ textarea::placeholder {
     opacity: 0;
     transform: scale(1.02);
   }
+}
+
+/* The box drawn while dragging over several elements. */
+.marquee {
+  position: fixed;
+  border: 1px solid var(--primary);
+  border-radius: var(--radius-md);
+  background: rgba(98, 61, 245, 0.08);
+  pointer-events: none !important;
 }
 
 .hint {

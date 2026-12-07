@@ -142,6 +142,28 @@ describe('resolve, reopen, reattach, delete', () => {
     expect(data.threads[thread.id]?.messages).toHaveLength(1);
   });
 
+  it('saves a comment pinned to several elements, and reattaching replaces all of them', async () => {
+    const area = new FakeArea();
+    const store = new BlobStore(area);
+    const second = anchor({ selector: '#two', tag: 'section', label: 'Section “Two”', text: 'Two' });
+    const third = anchor({ selector: '#three', tag: 'section', label: 'Section “Three”', text: 'Three' });
+    const thread = await store.createThread({ id: id(), messageId: id(), page: home, title: 'Studio', anchor: anchor(), more: [second, third], body: 'These three' });
+    expect((await readData(area)).threads[thread.id]).toMatchObject({ number: 1, anchor: anchor(), more: [second, third] });
+    // One element is saved exactly as before: no empty list beside it.
+    const single = await store.createThread({ id: id(), messageId: id(), page: home, title: 'Studio', anchor: anchor(), more: [], body: 'Just one' });
+    expect(single).not.toHaveProperty('more');
+
+    // A new set of elements takes the place of the old one.
+    await store.reattach(thread.id, third, [second]);
+    expect((await readData(area)).threads[thread.id]).toMatchObject({ anchor: third, more: [second] });
+    // And one element leaves none of the old ones behind.
+    await store.reattach(thread.id, second);
+    const after = (await readData(area)).threads[thread.id]!;
+    expect(after.anchor).toEqual(second);
+    expect(after).not.toHaveProperty('more');
+    expect(after.messages).toHaveLength(1);
+  });
+
   it('deletes a conversation, its replies, its draft, and the page record once unused', async () => {
     const area = new FakeArea();
     const store = new BlobStore(area);
@@ -242,6 +264,24 @@ describe('schema versions', () => {
     const data = await readData(area);
     expect(data.version).toBe(SCHEMA_VERSION);
     expect(data.threads[thread.id]?.messages.map((m) => m.body)).toEqual(['More breathing room?', 'Still here']);
+  });
+});
+
+describe('comments saved before one could be pinned to several elements', () => {
+  it('open unchanged at version 5, and gain no list of other elements', async () => {
+    const area = new FakeArea();
+    const thread = await create(new BlobStore(area));
+    const saved = structuredClone(area.items[KEYS.data]) as { version: number; threads: Record<string, unknown>; pages: unknown };
+    const old = { ...saved, version: 4 };
+    area.items[KEYS.data] = old;
+
+    expect(SCHEMA_VERSION).toBe(5);
+    expect(migrate(old)).toEqual({ ...saved, version: 5 });
+    await new BlobStore(area).addReply(thread.id, id(), 'After the update');
+    const data = await readData(area);
+    expect(data.version).toBe(5);
+    expect(data.threads[thread.id]).not.toHaveProperty('more');
+    expect(data.threads[thread.id]?.anchor).toEqual(anchor());
   });
 });
 

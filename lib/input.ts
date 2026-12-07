@@ -64,3 +64,20 @@ export function parseAnchor(value: unknown): AnchorDescriptor | null {
   }
   return anchor;
 }
+
+/**
+ * The other elements of a comment pinned to several. Absent means there are
+ * none. Too many, or one that is not a proper anchor, refuses the whole list:
+ * a comment is never saved pinned to fewer elements than its writer chose.
+ */
+export function parseMoreAnchors(value: unknown): AnchorDescriptor[] | null {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > LIMITS.anchors - 1) return null;
+  const anchors: AnchorDescriptor[] = [];
+  for (const item of value) {
+    const anchor = parseAnchor(item);
+    if (!anchor) return null;
+    anchors.push(anchor);
+  }
+  return anchors;
+}

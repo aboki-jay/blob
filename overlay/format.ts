@@ -1,5 +1,5 @@
 import { hostLabel } from '@/lib/page';
-import type { BlobData, PageRecord, Thread } from '@/lib/types';
+import { anchorsOf, groupLabel, type BlobData, type PageRecord, type Thread } from '@/lib/types';
 
 /**
  * Sorting rule used everywhere: newest activity first, by `updatedAt` (the time
@@ -50,6 +50,9 @@ export function initials(name: string): string {
   const last = words.length > 1 ? ([...(words.at(-1) ?? '')][0] ?? '') : '';
   return (first + last).toUpperCase() || '?';
 }
+
+/** Where a conversation is pinned, in words: `Button “Explore”`, or `Button “Explore” and 2 more`. */
+export const threadLabel = (thread: Thread): string => groupLabel(anchorsOf(thread));
 
 export const plural = (n: number, word: string, many = word + 's') => `${n} ${n === 1 ? word : many}`;
 

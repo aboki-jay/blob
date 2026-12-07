@@ -117,6 +117,41 @@ describe('untrusted input', () => {
     expect(parseAnchor({ selector: 'a', tag: 'a', label: 'Link' })).toBeNull();
   });
 
+  it('saves the other elements of a comment pinned to several, checked like the first', async () => {
+    const { area, deps } = setup();
+    const second = anchor({ selector: '#two', tag: 'section', label: 'Section “Two”', text: 'Two' });
+    const response = await handleRequest(createMessage({ more: [{ ...second, html: '<b>page</b>', value: 'typed' }] }), page, deps);
+    expect(response).toMatchObject({ ok: true, data: { anchor: anchor(), more: [second] } });
+    expect(JSON.stringify(area.items)).not.toMatch(/<b>page|typed/);
+    // No list at all, or an empty one, is a comment pinned to one element.
+    for (const more of [undefined, []]) {
+      const single = await handleRequest(createMessage({ more }), page, deps);
+      expect(single.ok && single.data).not.toHaveProperty('more');
+    }
+  });
+
+  it('refuses a comment whose other elements are too many or not proper anchors, and saves nothing', async () => {
+    const { area, deps } = setup();
+    const eleven = Array.from({ length: 11 }, () => anchor());
+    expect((await handleRequest(createMessage({ more: eleven }), page, deps)).ok).toBe(true);
+    const writes = area.writes;
+    for (const more of [[...eleven, anchor()], 'main > a', { 0: anchor() }, [anchor(), null], [{ selector: 'a', tag: 'a', label: 'Link' }], [anchor(), 'p']]) {
+      expect(await handleRequest(createMessage({ more }), page, deps)).toEqual({ ok: false, error: 'invalid' });
+    }
+    expect(area.writes).toBe(writes);
+  });
+
+  it('moves a comment to several elements, and refuses a bad list without moving it', async () => {
+    const { deps } = setup();
+    const made = await handleRequest(createMessage(), page, deps);
+    const threadId = (made.ok && (made.data as { id: string }).id) as string;
+    const second = anchor({ selector: '#two', tag: 'section', label: 'Section “Two”', text: 'Two' });
+    const third = anchor({ selector: '#three', tag: 'section', label: 'Section “Three”', text: 'Three' });
+    expect(await handleRequest({ type: 'thread/reattach', threadId, anchor: second, more: [third] }, page, deps)).toMatchObject({ ok: true, data: { anchor: second, more: [third] } });
+    expect(await handleRequest({ type: 'thread/reattach', threadId, anchor: third, more: [{}] }, page, deps)).toEqual({ ok: false, error: 'invalid' });
+    expect(await deps.store.getThread(threadId)).toMatchObject({ anchor: second, more: [third] });
+  });
+
   it('accepts only the two real statuses', () => {
     expect(parseRequest({ type: 'thread/status', threadId: id(), status: 'archived' })).toBeNull();
     expect(parseRequest({ type: 'thread/status', threadId: id(), status: 'resolved' })).not.toBeNull();

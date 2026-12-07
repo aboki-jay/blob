@@ -38,7 +38,7 @@ Everything is in extension-owned `chrome.storage.local`, under these keys:
 
 | Key | Contents |
 | --- | --- |
-| `blob:data` | `{ version, threads, pages }`. A thread is one conversation: its page, pin number, status, anchor and messages (the first message is the comment, the rest are replies). A message can carry the guest's reactions, from a fixed list of six, and, if someone else wrote it, their name. A thread that has been shared carries where that stands (see "Sharing a conversation"). |
+| `blob:data` | `{ version, threads, pages }`. A thread is one conversation: its page, pin number, status, anchor (and, when it is pinned to several elements, the other anchors) and messages (the first message is the comment, the rest are replies). A message can carry the guest's reactions, from a fixed list of six, and, if someone else wrote it, their name. A thread that has been shared carries where that stands (see "Sharing a conversation"). |
 | `blob:drafts` | Unsent text, keyed by `new:<page>` or `reply:<thread>`. |
 | `blob:settings` | Welcome screen dismissal, Blob position and drawer appearance (Light, Dark or System). |
 | `blob:sites` | Websites with lasting access, mirrored from Chrome. |
@@ -46,7 +46,7 @@ Everything is in extension-owned `chrome.storage.local`, under these keys:
 | `blob:pending-email` | Not in saved storage at all: in `chrome.storage.session` (the browser's memory), while an emailed sign-in code is waiting to be typed. The request and the address; never the digits. |
 | `blob:session` | Only when signed in: the session's secret. Read by the background alone; the page's copy of Blob reads every key above and never this one. |
 
-- **Versioned.** `blob:data` carries schema version 4. Version 2 added reactions. Version 3 adds appearance to the separate settings record, with Light as the default for existing installs. Version 4 lets a thread carry its sharing state and a message its author; older conversations need no change. `migrate()` upgrades older data step by step. Data written by a *newer* Blob is never overwritten: the store refuses and the UI explains.
+- **Versioned.** `blob:data` carries schema version 5. Version 2 added reactions. Version 3 adds appearance to the separate settings record, with Light as the default for existing installs. Version 4 lets a thread carry its sharing state and a message its author; older conversations need no change. Version 5 lets a thread be pinned to several elements (`more`, beside `anchor`); older conversations are pinned to one and need no change. `migrate()` upgrades older data step by step. Data written by a *newer* Blob is never overwritten: the store refuses and the UI explains.
 - **One writer.** The overlay and popup never write. They send a request; the background validates it and performs it.
 - **No lost updates.** The store runs writes one after another, each as read, change, write. Two tabs saving at once both succeed.
 - **Honest failures.** If a write fails, the request fails, and the UI keeps the text and offers Try again.
@@ -84,6 +84,19 @@ To find it again:
 
 Unavailable is a normal state: the conversation stays, the drawer says "Location unavailable", and **Choose a new location** lets the person pick a replacement element. Reattaching updates the same conversation; it never creates a second one.
 
+### Several elements at once
+
+Pressing and dragging while choosing draws a box. `elementsInBox` (in `lib/anchor/`) returns what the box holds, reading positions only:
+
+- Only elements wholly inside the box count; one the box merely touches is left out.
+- The outermost wins: a card inside the box is taken as the card, not as the card plus its title and button.
+- A box that holds exactly one plain container (a row of cards, a list) takes what is inside the container instead, because that is what was dragged over. A button, a link or a container with words of its own stays whole.
+- Blob's own UI, hidden elements and elements with no size never count. At most 12 are taken (`LIMITS.anchors`), in page order.
+
+Each chosen element is described exactly as a single one is. The conversation saves the first as `anchor` and the rest as `more`, and each is found again on its own, by the same rules. The pin is drawn on the first element that can be found. If only some are found, the conversation is still on the page and the drawer says how many are missing ("1 of 3 locations unavailable"); if none are, it is "Location unavailable" as for a single element. **Choose a new location** replaces the whole set, with a click or a new box. Every element of the set is outlined while the comment is open.
+
+A click still chooses one element, as before. The keyboard route (Tab, then Enter) chooses one element; dragging has no keyboard equivalent. A drag needs a mouse or pen: with a finger the page scrolls.
+
 Pins are drawn from the element's current box on every scroll, resize and layout change (once per animation frame). Elements are searched for again when the page's structure changes (at most a few times a second).
 
 ## The overlay on the page
@@ -91,7 +104,7 @@ Pins are drawn from the element's current box on every scroll, resize and layout
 - One custom element, `<blob-overlay>`, appended to `<html>`, with a Shadow Root for style isolation. Styles are attached as a constructed stylesheet. Sizes are in px because `rem` would follow the website.
 - This is styling isolation, not a security boundary. Scripts on the page can reach into the Shadow Root.
 - Inter and Geist are bundled in the script and given to the browser as bytes under private family names, so no font files are exposed to websites and no request is made.
-- While choosing an element, a transparent layer covers the page and takes every click, so nothing on the page is activated.
+- While choosing an element, a transparent layer covers the page and takes every click, so nothing on the page is activated. A press on it never starts a text selection on the page, and a drag is followed to its end even over Blob's own controls. After a drag the layer stays until the browser has finished with the press, so no part of it lands on the page.
 - Typing inside Blob does not reach the website's keyboard shortcuts.
 - Single-page apps: the page layer is keyed by page identity, so moving to another route discards pins, composer and selection and starts clean.
 - Injecting twice does nothing. A copy left by an older version of the extension removes itself when a new one arrives.
@@ -134,7 +147,7 @@ For people without a Google account, in the popup only.
 Milestone 2, step 3. The share panel in the drawer (`overlay/share.tsx`) is connected to the sharing server through the background.
 
 - **Where it runs.** In the background (`lib/share.ts`). The drawer asks with four validated requests: `share/create`, `share/stop`, `share/refresh` and `account/rename`. `overlay/sharing.ts` turns what is saved into the panel's `ShareRecord` and supplies its `ShareActions`. The session's secret never leaves the background.
-- **What is uploaded,** and only by `share/create`: the messages nobody else wrote, the page's sanitised address and title, and the anchor. Other people's earlier replies go only when the owner opts in, marked as carried over under their names.
+- **What is uploaded,** and only by `share/create`: the messages nobody else wrote, the page's sanitised address and title, and the anchor. For a conversation pinned to several elements that is the first element's description only, under a label that says there are more (`Button “Explore” and 2 more`); the others stay on the device, and the server and the recipients' page are unchanged. Other people's earlier replies go only when the owner opts in, marked as carried over under their names.
 - **What is saved.** `thread.share` is `pending` (an upload was started; holds the id it will have), `active` (the server's link and deadline) or `ended`. Each names its owner by the account's reference, an opaque value the server gives each person for their own account, the same at every sign-in.
 - **Never a second share by accident.** `pending` is written before the upload is sent. If the answer is lost, the next attempt or the next refresh asks the server which shares exist and carries on from that: found means shared, not found means not. A second press while one is in flight joins it. The server treats a repeated id as the same share.
 - **Rejected or uncertain.** "Nothing was uploaded" is said only when the server refused or the request was never sent. No answer, or a "busy", is "could not be confirmed", and the `pending` note stays until the server has been asked.

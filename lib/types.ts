@@ -1,5 +1,5 @@
 /** Version of the stored data shape. Bump it and add a migration when the shape changes. */
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 /**
  * The reactions a comment can be given. A fixed list, so nothing unexpected is
@@ -92,7 +92,16 @@ export interface Thread {
   /** Pin number, unique within the page. */
   number: number;
   status: ThreadStatus;
+  /**
+   * The element the comment is pinned to. For a comment made by dragging a box
+   * over several elements this is the first of them, where the pin is drawn.
+   */
   anchor: AnchorDescriptor;
+  /**
+   * The other elements of a comment pinned to several, in the order they were
+   * chosen. Absent for a comment pinned to one element. (Added in version 5.)
+   */
+  more?: AnchorDescriptor[];
   messages: Message[];
   createdAt: string;
   /** Time of the latest comment, reply, resolve or reopen. Lists sort by this. */
@@ -180,8 +189,28 @@ export type EnabledSites = string[];
 export const emptyData = (): BlobData => ({ version: SCHEMA_VERSION, threads: {}, pages: {} });
 export const defaultSettings = (): BlobSettings => ({ onboarded: false, blobPosition: null, theme: 'Light' });
 
+/** Every element a conversation is pinned to: the first, then any others. */
+export const anchorsOf = (thread: Pick<Thread, 'anchor' | 'more'>): AnchorDescriptor[] =>
+  Array.isArray(thread.more) ? [thread.anchor, ...thread.more] : [thread.anchor];
+
+/**
+ * The short name for where a conversation is pinned. One element is named as
+ * it is; several are named after the first, as `Button “Explore” and 2 more`,
+ * kept within the length a label may have.
+ */
+export function groupLabel(anchors: AnchorDescriptor[]): string {
+  const [first, ...rest] = anchors;
+  if (!first) return '';
+  if (rest.length === 0) return first.label;
+  const tail = ` and ${rest.length} more`;
+  const room = LIMITS.label - tail.length;
+  return (first.label.length > room ? `${first.label.slice(0, room - 1)}…` : first.label) + tail;
+}
+
 export const LIMITS = {
   body: 5000,
+  /** The most elements one comment can be pinned to. */
+  anchors: 12,
   anchorText: 80,
   anchorContext: 80,
   label: 80,

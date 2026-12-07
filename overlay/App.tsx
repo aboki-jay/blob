@@ -2,11 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { describeElement } from '@/lib/anchor';
 import { newId } from '@/lib/messages';
 import { siteEnabled, type PageInfo } from '@/lib/page';
-import type { AnchorDescriptor } from '@/lib/types';
+import { groupLabel, type AnchorDescriptor } from '@/lib/types';
 import { send, useAccount, useDraft, useStored, type Stored } from './client';
 import { Bar, Drawer, GuestNav, Outline, Picker, Pin, type SavePhase, type Section } from './components';
 import { useAnchors, useEscape, usePage } from './hooks';
 import { FeedbackDraftProvider } from './feedback';
+import { threadLabel } from './format';
 import { EdgeTab, sideOf } from './launcher';
 import { Leaving } from './presence';
 import { useSharing } from './sharing';
@@ -72,6 +73,9 @@ interface ComposerState {
   messageId: string;
   anchor: AnchorDescriptor;
   element: Element;
+  /** The other elements, when a box was dragged over several, and their descriptions. */
+  more: AnchorDescriptor[];
+  others: Element[];
 }
 
 function PageLayer({
@@ -95,7 +99,7 @@ function PageLayer({
   const [mode, setMode] = useState<Mode>({ kind: 'idle' });
   const [composer, setComposer] = useState<ComposerState | null>(null);
   const [phase, setPhase] = useState<SavePhase>('idle');
-  const [pending, setPending] = useState<{ threadId: string; anchor: AnchorDescriptor; element: Element; failed?: boolean } | null>(null);
+  const [pending, setPending] = useState<{ threadId: string; anchor: AnchorDescriptor; element: Element; more: AnchorDescriptor[]; others: Element[]; failed?: boolean } | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const [tagId, setTagId] = useState<string | null>(null);
   const [spot, setSpot] = useState<string | null>(null);
@@ -171,14 +175,19 @@ function PageLayer({
   };
 
   const onPick = useCallback(
-    (element: Element, point?: { x: number; y: number }) => {
-      const anchor = describeElement(element, point);
+    (elements: Element[], point?: { x: number; y: number }) => {
+      const [element, ...others] = elements;
+      if (!element) return;
+      // One element keeps the spot that was clicked. Several were chosen with a
+      // box, so the pin goes on the corner of the first.
+      const anchor = describeElement(element, others.length ? undefined : point);
+      const more = others.map((other) => describeElement(other));
       if (mode.kind === 'reattach') {
-        setPending({ threadId: mode.threadId, anchor, element });
+        setPending({ threadId: mode.threadId, anchor, element, more, others });
       } else {
         // Ids are made once, here. Retrying a failed save reuses them, so the
         // same comment can never be stored twice.
-        setComposer({ threadId: newId(), messageId: newId(), anchor, element });
+        setComposer({ threadId: newId(), messageId: newId(), anchor, element, more, others });
         setTagId(null);
         setPhase('idle');
       }
@@ -197,6 +206,7 @@ function PageLayer({
       href: location.href,
       title: document.title,
       anchor: composer.anchor,
+      ...(composer.more.length ? { more: composer.more } : {}),
       body: draft,
     });
     if (result.ok) {
@@ -213,7 +223,12 @@ function PageLayer({
 
   const saveLocation = async () => {
     if (!pending) return;
-    const result = await send({ type: 'thread/reattach', threadId: pending.threadId, anchor: pending.anchor });
+    const result = await send({
+      type: 'thread/reattach',
+      threadId: pending.threadId,
+      anchor: pending.anchor,
+      ...(pending.more.length ? { more: pending.more } : {}),
+    });
     if (result.ok) {
       setPending(null);
       openThread(pending.threadId, view.name === 'thread' ? view.from : 'activity');
@@ -321,11 +336,16 @@ function PageLayer({
     );
   }
 
-  const spotElement = spot ? located[spot]?.element : undefined;
+  const spotElements = spot ? (located[spot]?.elements ?? []) : [];
   // The tag shows an open conversation on this page whose element can be found.
   const tagThread = tagId && !open && mode.kind === 'idle' && !composer && !pending ? data.threads[tagId] : undefined;
   const tagElement = tagThread?.status === 'open' ? located[tagThread.id]?.element : undefined;
   const savedThread = saved ? data.threads[saved] : undefined;
+  // A comment pinned to several elements shows all of them while it is open,
+  // on its card or in the drawer. One pinned to a single element shows its pin alone.
+  const shownThread = tagElement ? tagThread : open && view.name === 'thread' ? data.threads[view.threadId] : undefined;
+  const shownPlace = shownThread?.status === 'open' && !spot ? located[shownThread.id] : undefined;
+  const shownElements = shownPlace && shownPlace.total > 1 ? shownPlace.elements : [];
 
   return (
     <div className="root" data-side={sideOf(settings.blobPosition)}>
@@ -342,16 +362,17 @@ function PageLayer({
             x={place.position.x}
             y={place.position.y}
             number={t.number}
-            label={t.anchor.label}
+            label={threadLabel(t)}
             active={spot === t.id || tagThread?.id === t.id || (open && view.name === 'thread' && view.threadId === t.id)}
             onOpen={() => openTag(t.id)}
           />
         );
       })}
 
-      {composer && <Outline element={composer.element} />}
-      {pending && <Outline element={pending.element} />}
-      {spotElement && <Outline element={spotElement} pulse />}
+      {composer && [composer.element, ...composer.others].map((element, index) => <Outline key={index} element={element} />)}
+      {pending && [pending.element, ...pending.others].map((element, index) => <Outline key={index} element={element} />)}
+      {spotElements.map((element, index) => <Outline key={index} element={element} pulse />)}
+      {shownElements.map((element, index) => <Outline key={index} element={element} />)}
 
       {mode.kind === 'select' && (
         <GuestNav account={account} resolvedCount={resolvedCount} onExit={() => setMode({ kind: 'idle' })} onResolved={() => {
@@ -374,7 +395,7 @@ function PageLayer({
             </>
           }
         >
-          {pending.failed ? 'Couldn’t save the new location.' : `Move this comment to ${pending.anchor.label}?`}
+          {pending.failed ? 'Couldn’t save the new location.' : `Move this comment to ${groupLabel([pending.anchor, ...pending.more])}?`}
         </Bar>
       )}
       {/* One slot for the comment card, whichever kind it is, so that it fades out
@@ -383,7 +404,7 @@ function PageLayer({
         {composer ? (
           <NewCommentTag
             element={composer.element}
-            anchor={composer.anchor}
+            label={groupLabel([composer.anchor, ...composer.more])}
             text={draft}
             onText={setDraft}
             phase={phase}
@@ -405,7 +426,7 @@ function PageLayer({
       )}
       {mode.kind === 'idle' && !pending && !composer && !open && !tagElement && spot && data.threads[spot] && (
         <Bar actions={<Button variant="text" onClick={() => openThread(spot)}>Open conversation</Button>}>
-          {data.threads[spot]!.anchor.label}
+          {threadLabel(data.threads[spot]!)}
         </Bar>
       )}
 

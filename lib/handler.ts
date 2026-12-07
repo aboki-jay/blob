@@ -46,6 +46,7 @@ export async function handleRequest(raw: unknown, sender: Sender, deps: HandlerD
           page,
           title: cleanTitle(request.title),
           anchor: request.anchor,
+          more: request.more,
           body: request.body,
         });
         // The comment is saved, so its draft is no longer needed.
@@ -62,7 +63,7 @@ export async function handleRequest(raw: unknown, sender: Sender, deps: HandlerD
       case 'thread/react':
         return { ok: true, data: await store.setReaction(request.threadId, request.messageId, request.emoji, request.on) };
       case 'thread/reattach':
-        return { ok: true, data: await store.reattach(request.threadId, request.anchor) };
+        return { ok: true, data: await store.reattach(request.threadId, request.anchor, request.more) };
       case 'thread/delete':
         await store.deleteThread(request.threadId);
         return { ok: true, data: null };

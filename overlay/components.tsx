@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
-import { OVERLAY_TAG } from '@/lib/anchor';
+import { OVERLAY_TAG, elementsInBox, type Box } from '@/lib/anchor';
 import { THEMES, type AnchorDescriptor, type Theme } from '@/lib/types';
 import moon from '@/assets/icons/moon.svg?raw';
 import sun from '@/assets/icons/sun-dim.svg?raw';
@@ -10,7 +10,7 @@ import navInbox from '@/assets/icons/nav-inbox.svg?raw';
 import logIn from '@/assets/icons/log-in.svg?raw';
 import { send, type AccountControls } from './client';
 import { Feedback } from './feedback';
-import { initials } from './format';
+import { initials, plural } from './format';
 import { Avatar, Icon, StorageNote, icons } from './ui';
 
 const viewport = () => ({ w: document.documentElement.clientWidth || innerWidth, h: innerHeight });
@@ -287,16 +287,57 @@ function scrollPanelUnder(x: number, y: number, dx: number, dy: number): boolean
   return false;
 }
 
+interface Drag {
+  box: Box;
+  elements: Element[];
+  /** The box holds more elements than one comment can be pinned to. */
+  more: boolean;
+}
+
+const boxBetween = (a: { x: number; y: number }, b: { x: number; y: number }): Box => ({
+  left: Math.min(a.x, b.x),
+  top: Math.min(a.y, b.y),
+  right: Math.max(a.x, b.x),
+  bottom: Math.max(a.y, b.y),
+});
+
+/**
+ * Choosing where a comment goes. A click chooses the element under the
+ * pointer. Pressing and dragging draws a box, and every element wholly inside
+ * it is chosen together.
+ */
 export function Picker({
   hint,
   onPick,
 }: {
   hint: string;
-  onPick: (element: Element, point?: { x: number; y: number }) => void;
+  /** The elements chosen, in page order. `point` is where a single one was clicked. */
+  onPick: (elements: Element[], point?: { x: number; y: number }) => void;
 }) {
   const [box, setBox] = useState<DOMRect | null>(null);
+  const [drag, setDrag] = useState<Drag | null>(null);
   const pointer = useRef<{ x: number; y: number } | null>(null);
   const catcher = useRef<HTMLDivElement>(null);
+  /** Where the button went down, until it comes up again. */
+  const press = useRef<{ x: number; y: number } | null>(null);
+  /** The drag in progress, for listeners that outlive a render. */
+  const dragging = useRef(false);
+  /** The click that follows a drag is part of the drag, not a choice. */
+  const skipClick = useRef(false);
+  const finish = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(finish.current), []);
+
+  const dragTo = (to: { x: number; y: number }) => {
+    if (!press.current) return;
+    const area = boxBetween(press.current, to);
+    setDrag({ box: area, ...elementsInBox(area) });
+  };
+
+  const stopDrag = () => {
+    press.current = null;
+    dragging.current = false;
+    setDrag(null);
+  };
 
   // The layer covers the page, so the wheel never reaches a panel that scrolls
   // on its own (common in web apps). Pass it on. The page itself needs no help:
@@ -318,7 +359,9 @@ export function Picker({
   useEffect(() => {
     const refresh = () => {
       const p = pointer.current;
-      setBox(p ? (pageElementAt(p.x, p.y)?.getBoundingClientRect() ?? null) : null);
+      // The page moved under a box being drawn: what is inside it has changed.
+      if (dragging.current && p) dragTo(p);
+      else setBox(p ? (pageElementAt(p.x, p.y)?.getBoundingClientRect() ?? null) : null);
     };
     // Keyboard route: Tab to something on the page, then press Enter.
     const onKey = (event: globalThis.KeyboardEvent) => {
@@ -327,7 +370,7 @@ export function Picker({
       if (!focused || focused === document.body || focused.localName === OVERLAY_TAG) return;
       event.preventDefault();
       event.stopPropagation();
-      onPick(focused);
+      onPick([focused]);
     };
     const onFocus = () => {
       const focused = document.activeElement;
@@ -346,7 +389,16 @@ export function Picker({
     };
   }, [onPick]);
 
-  const hintTop = box ? (box.top > 52 ? box.top - 44 : box.bottom + 8) : 0;
+  const hintBox = drag ? drag.box : box;
+  const hintTop = hintBox ? (hintBox.top > 52 ? hintBox.top - 44 : hintBox.bottom + 8) : 0;
+  const count = drag?.elements.length ?? 0;
+  const dragHint = !drag
+    ? ''
+    : drag.more
+      ? `${count} selected, the most allowed`
+      : count === 0
+        ? 'Drag over the elements to select'
+        : `${plural(count, 'element')} selected`;
 
   return (
     <>
@@ -354,20 +406,72 @@ export function Picker({
       <div
         ref={catcher}
         className="catcher"
-        onPointerMove={(event) => {
-          pointer.current = { x: event.clientX, y: event.clientY };
-          setBox(pageElementAt(event.clientX, event.clientY)?.getBoundingClientRect() ?? null);
+        // Pressing here must not start a text selection on the page or move its focus.
+        onMouseDown={(event) => event.preventDefault()}
+        onPointerDown={(event) => {
+          skipClick.current = false;
+          // A drag needs a pointer that can hover; a finger scrolls the page instead.
+          if (event.button !== 0 || event.pointerType === 'touch') return;
+          press.current = { x: event.clientX, y: event.clientY };
+          // Keeps the drag coming here even when it passes over Blob's own controls.
+          event.currentTarget.setPointerCapture(event.pointerId);
         }}
+        onPointerMove={(event) => {
+          const at = { x: event.clientX, y: event.clientY };
+          pointer.current = at;
+          const from = press.current;
+          if (from && (dragging.current || Math.hypot(at.x - from.x, at.y - from.y) >= DRAG_THRESHOLD)) {
+            dragging.current = true;
+            setBox(null);
+            dragTo(at);
+            return;
+          }
+          setBox(pageElementAt(at.x, at.y)?.getBoundingClientRect() ?? null);
+        }}
+        onPointerUp={(event) => {
+          if (!dragging.current || !press.current) {
+            press.current = null;
+            return;
+          }
+          const { elements } = elementsInBox(boxBetween(press.current, { x: event.clientX, y: event.clientY }));
+          stopDrag();
+          skipClick.current = true;
+          // Wait until the browser has finished with this press before the layer
+          // goes away, so that no part of it lands on the page underneath.
+          if (elements.length) finish.current = setTimeout(() => onPick(elements), 0);
+          // A box that held nothing: back to pointing at what is under the pointer.
+          else setBox(pageElementAt(event.clientX, event.clientY)?.getBoundingClientRect() ?? null);
+        }}
+        onPointerCancel={stopDrag}
         onPointerLeave={() => {
+          if (press.current) return;
           pointer.current = null;
           setBox(null);
         }}
         onClick={(event) => {
+          if (skipClick.current) {
+            skipClick.current = false;
+            return;
+          }
           const element = pageElementAt(event.clientX, event.clientY);
-          if (element) onPick(element, { x: event.clientX, y: event.clientY });
+          if (element) onPick([element], { x: event.clientX, y: event.clientY });
         }}
       />
-      {box && (
+      {drag && (
+        <>
+          {drag.elements.map((element, index) => (
+            <Outline key={index} element={element} />
+          ))}
+          <div
+            className="marquee"
+            style={{ left: drag.box.left, top: drag.box.top, width: drag.box.right - drag.box.left, height: drag.box.bottom - drag.box.top }}
+          />
+          <div className="hint" style={{ left: clamp(drag.box.left, 8, viewport().w - 240), top: hintTop }}>
+            {dragHint}
+          </div>
+        </>
+      )}
+      {box && !drag && (
         <>
           <div className="outline" style={{ left: box.left, top: box.top, width: box.width, height: box.height }} />
           <div className="hint" style={{ left: clamp(box.left, 8, viewport().w - 240), top: hintTop }}>

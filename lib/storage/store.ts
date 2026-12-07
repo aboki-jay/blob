@@ -98,6 +98,10 @@ const MIGRATIONS: Record<number, Migration> = {
   // message say who else wrote it. Conversations saved before were never
   // shared and are all the owner's own, so nothing in them needs changing.
   3: (data) => ({ ...data, version: 4 }),
+  // Version 5 lets a conversation be pinned to several elements: the first
+  // stays where it always was, the others are listed beside it. Conversations
+  // saved before are pinned to one element, so nothing in them needs changing.
+  4: (data) => ({ ...data, version: 5 }),
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -188,6 +192,8 @@ export interface CreateThreadInput {
   page: PageInfo;
   title: string;
   anchor: AnchorDescriptor;
+  /** The other elements, for a comment pinned to several. */
+  more?: AnchorDescriptor[];
   body: string;
 }
 
@@ -250,6 +256,7 @@ export class BlobStore {
         number: onPage.reduce((max, t) => Math.max(max, t.number), 0) + 1,
         status: 'open',
         anchor: input.anchor,
+        ...(input.more?.length ? { more: input.more } : {}),
         messages: [{ id: input.messageId, body: input.body, createdAt: now }],
         createdAt: now,
         updatedAt: now,
@@ -324,12 +331,17 @@ export class BlobStore {
     });
   }
 
-  /** Points an existing conversation at a new element. Messages are untouched. */
-  reattach(threadId: string, anchor: AnchorDescriptor): Promise<Thread> {
+  /**
+   * Points an existing conversation at a new element, or a new set of them.
+   * The whole of the old location is replaced. Messages are untouched.
+   */
+  reattach(threadId: string, anchor: AnchorDescriptor, more?: AnchorDescriptor[]): Promise<Thread> {
     return this.mutate((data) => {
       const thread = data.threads[threadId];
       if (!thread) throw new BlobError('not-found');
       thread.anchor = anchor;
+      if (more?.length) thread.more = more;
+      else delete thread.more;
       return thread;
     });
   }

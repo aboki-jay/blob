@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { pinPosition, resolveAnchor, type PinPosition, type Resolution } from '@/lib/anchor';
 import { getPageInfo, safeIconUrl, type PageInfo } from '@/lib/page';
-import type { Thread } from '@/lib/types';
+import { anchorsOf, type Thread } from '@/lib/types';
 
 /**
  * The page currently shown in this tab. Single-page apps change the address
@@ -68,9 +68,16 @@ export function useLayoutTick(active: boolean): number {
 }
 
 export interface Located {
+  /** Found when at least one of the conversation's elements is on the page. */
   status: 'found' | 'unavailable';
+  /** The first element found: where the pin is drawn. */
   element?: Element;
   position?: PinPosition;
+  /** Every element found, in the order they were chosen. */
+  elements: Element[];
+  /** How many elements the conversation is pinned to, and how many of them could not be found. */
+  total: number;
+  missing: number;
 }
 
 /**
@@ -79,19 +86,23 @@ export interface Located {
  * changes; positions are simply re-read from the element on every layout tick.
  */
 export function useAnchors(threads: Thread[]): Record<string, Located> {
-  const cache = useRef(new Map<string, { anchorJson: string; result: Resolution }>());
+  const cache = useRef(new Map<string, { anchorJson: string; results: Resolution[] }>());
   const [, bump] = useReducer((n: number) => n + 1, 0);
   const tick = useLayoutTick(threads.length > 0);
 
   const resolveAll = useCallback(
     (force: boolean) => {
-      const next = new Map<string, { anchorJson: string; result: Resolution }>();
+      const next = new Map<string, { anchorJson: string; results: Resolution[] }>();
       for (const thread of threads) {
-        const anchorJson = JSON.stringify(thread.anchor);
+        const anchors = anchorsOf(thread);
+        const anchorJson = JSON.stringify(anchors);
         const known = cache.current.get(thread.id);
         const stillGood =
-          !force && known && known.anchorJson === anchorJson && known.result.status === 'found' && known.result.element.isConnected;
-        next.set(thread.id, stillGood ? known : { anchorJson, result: resolveAnchor(thread.anchor) });
+          !force &&
+          known &&
+          known.anchorJson === anchorJson &&
+          known.results.every((result) => result.status === 'found' && result.element.isConnected);
+        next.set(thread.id, stillGood ? known : { anchorJson, results: anchors.map((anchor) => resolveAnchor(anchor)) });
       }
       cache.current = next;
       bump();
@@ -122,12 +133,20 @@ export function useAnchors(threads: Thread[]): Record<string, Located> {
   void tick; // positions below are re-read on every tick
   const located: Record<string, Located> = {};
   for (const thread of threads) {
-    const result = cache.current.get(thread.id)?.result;
-    if (result?.status === 'found' && result.element.isConnected) {
-      located[thread.id] = { status: 'found', element: result.element, position: pinPosition(result.element, thread.anchor.offset) };
-    } else if (result) {
-      located[thread.id] = { status: 'unavailable' };
-    }
+    const results = cache.current.get(thread.id)?.results;
+    if (!results) continue;
+    const anchors = anchorsOf(thread);
+    const elements: Element[] = [];
+    let pin: { element: Element; position: PinPosition } | undefined;
+    results.forEach((result, index) => {
+      // Two descriptions that now lead to the same element count once.
+      if (result.status !== 'found' || !result.element.isConnected || elements.includes(result.element)) return;
+      elements.push(result.element);
+      // The pin sits on the first element that can be found.
+      pin ??= { element: result.element, position: pinPosition(result.element, (anchors[index] ?? thread.anchor).offset) };
+    });
+    const missing = results.filter((result) => result.status !== 'found' || !result.element.isConnected).length;
+    located[thread.id] = { status: pin ? 'found' : 'unavailable', ...pin, elements, total: results.length, missing };
   }
   return located;
 }

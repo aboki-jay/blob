@@ -43,7 +43,7 @@ function Preview({ scenario }: { scenario: string }) {
     async signIn() { rename('Ada Lovelace'); }, async signOut() { rename(''); } };
   return <div className="root" data-theme="Light"><Drawer section="activity" account={account} theme="Light" onClose={() => {}} onSection={() => {}}>
     <ThreadView account={account} shareRecord={record} shareActions={scenario === 'Integration unavailable' ? undefined : actions}
-      data={data} thread={thread} page={page} located={{ status:'found' }} loaded drafts={{}} backLabel="Back to activity"
+      data={data} thread={thread} page={page} located={{ status:'found', elements: [], total: 1, missing: 0 }} loaded drafts={{}} backLabel="Back to activity"
       onBack={() => {}} onShow={() => {}} onReattach={() => {}} onDeleted={() => {}} />
   </Drawer></div>;
 }

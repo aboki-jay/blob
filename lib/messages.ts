@@ -6,18 +6,18 @@
  * it. Everything in a request is treated as untrusted input.
  */
 
-import { cleanBody, isId, isRecord, parseAnchor } from './input';
+import { cleanBody, isId, isRecord, parseAnchor, parseMoreAnchors } from './input';
 import { LIMITS, REACTIONS, isTheme, type AnchorDescriptor, type BlobSettings, type Reaction, type ThreadStatus } from './types';
 import { FEEDBACK_MAX, RATINGS, type Rating } from './feedback';
 import type { ErrorCode } from './storage/store';
 
 export type Request =
-  | { type: 'thread/create'; id: string; messageId: string; href: string; title: string; anchor: AnchorDescriptor; body: string }
+  | { type: 'thread/create'; id: string; messageId: string; href: string; title: string; anchor: AnchorDescriptor; more?: AnchorDescriptor[]; body: string }
   | { type: 'thread/reply'; threadId: string; messageId: string; body: string; replyTo?: string }
   | { type: 'thread/status'; threadId: string; status: ThreadStatus }
   /** Add (`on`) or take back one of the fixed reactions on a comment. */
   | { type: 'thread/react'; threadId: string; messageId: string; emoji: Reaction; on: boolean }
-  | { type: 'thread/reattach'; threadId: string; anchor: AnchorDescriptor }
+  | { type: 'thread/reattach'; threadId: string; anchor: AnchorDescriptor; more?: AnchorDescriptor[] }
   | { type: 'thread/delete'; threadId: string }
   | { type: 'draft/set'; key: string; text: string }
   | { type: 'settings/set'; settings: Partial<BlobSettings> }
@@ -72,10 +72,12 @@ export function parseRequest(raw: unknown): Request | null {
     case 'thread/create': {
       const anchor = parseAnchor(raw.anchor);
       const body = cleanBody(raw.body);
-      if (!isId(raw.id) || !isId(raw.messageId) || !anchor || !body) return null;
+      // The other elements, when the comment is pinned to several.
+      const more = parseMoreAnchors(raw.more);
+      if (!isId(raw.id) || !isId(raw.messageId) || !anchor || !more || !body) return null;
       if (typeof raw.href !== 'string' || raw.href.length > 4000) return null;
       const title = typeof raw.title === 'string' ? raw.title : '';
-      return { type: raw.type, id: raw.id, messageId: raw.messageId, href: raw.href, title, anchor, body };
+      return { type: raw.type, id: raw.id, messageId: raw.messageId, href: raw.href, title, anchor, ...(more.length ? { more } : {}), body };
     }
     case 'thread/reply': {
       const body = cleanBody(raw.body);
@@ -95,8 +97,9 @@ export function parseRequest(raw: unknown): Request | null {
     }
     case 'thread/reattach': {
       const anchor = parseAnchor(raw.anchor);
-      if (!isId(raw.threadId) || !anchor) return null;
-      return { type: raw.type, threadId: raw.threadId, anchor };
+      const more = parseMoreAnchors(raw.more);
+      if (!isId(raw.threadId) || !anchor || !more) return null;
+      return { type: raw.type, threadId: raw.threadId, anchor, ...(more.length ? { more } : {}) };
     }
     case 'thread/delete':
       return isId(raw.threadId) ? { type: raw.type, threadId: raw.threadId } : null;

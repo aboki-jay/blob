@@ -21,7 +21,7 @@
 
 import { cleanBody, isId, isRecord } from './input';
 import { BlobError, type BlobStore, type Session } from './storage/store';
-import type { Message, ShareExpiry, Thread, ThreadShare } from './types';
+import { anchorsOf, groupLabel, type Message, type ShareExpiry, type Thread, type ThreadShare } from './types';
 
 /** The four choices under "Link expires", as the share panel names them. */
 export type ExpiryDays = null | 7 | 14 | 30;
@@ -147,7 +147,9 @@ export function createShareService(deps: ShareDeps): ShareService {
       id,
       // Already sanitised when the comment was made; the server sanitises it again.
       page: { url: page?.url ?? thread.pageKey, title: page?.title ?? '' },
-      anchor: thread.anchor,
+      // A comment pinned to several elements sends the first one's description
+      // only, under a name that says there are more.
+      anchor: { ...thread.anchor, label: groupLabel(anchorsOf(thread)) },
       expires,
       messages: sent.map((message) => ({
         id: message.id,

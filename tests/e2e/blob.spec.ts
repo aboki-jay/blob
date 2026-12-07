@@ -472,6 +472,170 @@ test('Escape cancels choosing, and the page works normally afterwards', async ({
   await expect(page.getByRole('textbox', { name: 'Comment' })).toHaveValue('Unfinished thought');
 });
 
+/** Presses at one point of the page and drags to another, leaving the button down. */
+async function dragBox(page: Page, from: { x: number; y: number }, to: { x: number; y: number }) {
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2, { steps: 4 });
+  await page.mouse.move(to.x, to.y, { steps: 4 });
+}
+
+/** A box that just surrounds everything between two elements of the page. */
+async function boxAround(page: Page, first: string, last: string) {
+  const a = (await page.locator(first).boundingBox())!;
+  const b = (await page.locator(last).boundingBox())!;
+  return {
+    from: { x: Math.min(a.x, b.x) - 10, y: Math.min(a.y, b.y) - 10 },
+    to: { x: Math.max(a.x + a.width, b.x + b.width) + 10, y: Math.max(a.y + a.height, b.y + b.height) + 10 },
+  };
+}
+
+async function startChoosing(page: Page) {
+  if (!(await drawer(page).isVisible())) await blob(page).click();
+  await page.getByRole('button', { name: 'Add a Blob' }).first().click();
+  await expect(page.locator('blob-overlay .catcher')).toBeVisible();
+}
+
+test('dragging a box: one comment pinned to several elements', async ({ page, driver }) => {
+  await driver.open(page);
+  await continueAsGuest(page);
+  const outlines = page.locator('blob-overlay .outline');
+  const marquee = page.locator('blob-overlay .marquee');
+  const card = (n: number) => `.cards section:nth-of-type(${n})`;
+
+  // Everything the page itself is sent while a box is drawn. Blob's own layer
+  // shows up here as its host element, which is left out.
+  await page.evaluate(() => {
+    const seen: string[] = ((window as any).pageEvents = []);
+    for (const type of ['pointerdown', 'mousedown', 'click', 'selectstart', 'dragstart']) {
+      document.addEventListener(type, (event) => {
+        const target = event.target as Element | null;
+        if (target?.localName !== 'blob-overlay') seen.push(`${type} on ${target?.localName}`);
+      }, true);
+    }
+  });
+  const pageEvents = () => page.evaluate(() => (window as any).pageEvents as string[]);
+  const selection = () => page.evaluate(() => getSelection()?.toString() ?? '');
+
+  // Escape in the middle of a drag, started and ended on the page's own button:
+  // choosing stops, nothing is chosen, and the button is not pressed.
+  await startChoosing(page);
+  const hero = (await page.locator('#hero').boundingBox())!;
+  await dragBox(page, { x: hero.x + 10, y: hero.y + 10 }, { x: hero.x + 60, y: hero.y + 30 });
+  await expect(marquee).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('blob-overlay .catcher')).toHaveCount(0);
+  await expect(marquee).toHaveCount(0);
+  await page.mouse.up();
+  await expect(composer(page)).toBeHidden();
+  expect(await page.evaluate(() => (window as any).heroClicks ?? 0)).toBe(0);
+  await expect(page).toHaveTitle('Studio — Example website');
+
+  // A box around the whole row of cards chooses the three cards, not the row.
+  await startChoosing(page);
+  await page.locator('.cards').scrollIntoViewIfNeeded();
+  const row = await boxAround(page, '.cards', '.cards');
+  await dragBox(page, row.from, row.to);
+  await expect(outlines).toHaveCount(3);
+  await expect(page.getByText('3 elements selected')).toBeVisible();
+
+  // Pulling the box back so that it cuts the third card leaves two.
+  const two = await boxAround(page, card(1), card(2));
+  await page.mouse.move(two.to.x, two.to.y, { steps: 4 });
+  await expect(marquee).toBeVisible();
+  await expect(outlines).toHaveCount(2);
+  await expect(page.getByText('2 elements selected')).toBeVisible();
+  await page.mouse.up();
+
+  // The comment card opens for both, with both outlined.
+  await expect(composer(page)).toContainText('and 1 more');
+  await expect(marquee).toHaveCount(0);
+  await expect(outlines).toHaveCount(2);
+  // Nothing reached the page: no press, no click, no text selected.
+  expect(await pageEvents()).toEqual([]);
+  expect(await selection()).toBe('');
+  expect(await page.evaluate(() => (window as any).heroClicks ?? 0)).toBe(0);
+
+  await page.getByRole('textbox', { name: 'Comment' }).fill('These two cards');
+  await page.getByRole('button', { name: 'Post comment' }).click();
+  await expect(tag(page).locator('.tag-comment')).toContainText('These two cards');
+  // One numbered pin, on the corner of the first card; both cards outlined while the comment is open.
+  await expect(pins(page)).toHaveCount(1);
+  expect(await pinGap(page, card(1))).toBeLessThan(3);
+  await expect(outlines).toHaveCount(2);
+  await page.getByRole('button', { name: 'Close comment', exact: true }).click();
+  await expect(outlines).toHaveCount(0);
+
+  const [saved] = await threads(driver, page);
+  expect(saved).toMatchObject({ number: 1, anchor: { tag: 'section' }, more: [{ tag: 'section' }] });
+  expect(saved.more).toHaveLength(1);
+  expect((await driver.stored(page))['blob:data'].version).toBe(5);
+
+  // After a reload the pin is back and opening it outlines both cards again.
+  await driver.reload(page);
+  await expect(pins(page)).toHaveCount(1);
+  await pins(page).click();
+  await expect(tag(page)).toContainText('and 1 more');
+  await expect(outlines).toHaveCount(2);
+  await page.getByRole('button', { name: 'Close comment', exact: true }).click();
+
+  // The page removes the second card: the pin stays on the first, and the drawer says one is missing.
+  await page.evaluate(() => document.querySelectorAll('.card')[1]!.remove());
+  await expect(pins(page)).toHaveCount(1);
+  expect(await pinGap(page, card(1))).toBeLessThan(3);
+  await blob(page).click();
+  await expect(drawer(page)).toContainText('1 of 2 locations unavailable');
+  await page.getByRole('button', { name: /These two cards/ }).click();
+  await expect(drawer(page)).toContainText('Blob can’t find some of the parts this comment was attached to');
+
+  // Choosing a new location with a box replaces the whole set. Still one conversation.
+  await page.getByRole('button', { name: 'Choose a new location' }).click();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const top = await boxAround(page, 'main > h1', '#intro');
+  await dragBox(page, top.from, top.to);
+  await expect(page.getByText('2 elements selected')).toBeVisible();
+  await page.mouse.up();
+  await expect(page.getByText(/^Move this comment to .* and 1 more\?$/)).toBeVisible();
+  await page.getByRole('button', { name: 'Save location' }).click();
+  await expect(drawer(page)).toContainText('These two cards');
+  await expect(drawer(page)).not.toContainText('locations unavailable');
+  const moved = await threads(driver, page);
+  expect(moved).toHaveLength(1);
+  expect(moved[0]).toMatchObject({ number: 1, anchor: { tag: 'h1' }, more: [{ tag: 'p' }] });
+});
+
+test('dragging a box: a plain click still chooses one element, and a narrow window works', async ({ page, driver }) => {
+  await driver.open(page);
+  await continueAsGuest(page);
+  const selection = () => page.evaluate(() => getSelection()?.toString() ?? '');
+
+  // A plain click chooses one element, exactly as before.
+  await pick(page, '#hero');
+  await expect(composer(page)).toContainText('Pinned to Button “Explore our work”');
+  await expect(composer(page)).not.toContainText('more');
+  await page.keyboard.press('Escape');
+
+  // On a narrow window the box, its message and the card all stay on screen.
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await startChoosing(page);
+  const links = await boxAround(page, 'body > nav', 'body > nav');
+  await dragBox(page, links.from, links.to);
+  // At this width the third link runs off the side of the box, so two are wholly inside it.
+  const message = page.getByText('2 elements selected');
+  await expect(message).toBeVisible();
+  const said = (await message.boundingBox())!;
+  expect(said.x).toBeGreaterThanOrEqual(0);
+  expect(said.x + said.width).toBeLessThanOrEqual(360);
+  await page.mouse.up();
+  await expect(composer(page)).toContainText('and 1 more');
+  const shown = (await composer(page).boundingBox())!;
+  expect(shown.x).toBeGreaterThanOrEqual(0);
+  expect(shown.x + shown.width).toBeLessThanOrEqual(360);
+  expect(await page.evaluate(() => (window as any).heroClicks ?? 0)).toBe(0);
+  expect(await selection()).toBe('');
+});
+
 test('keyboard can reach comment actions and Escape dismisses one layer at a time', async ({ page, driver }) => {
   await driver.open(page);
   await continueAsGuest(page);

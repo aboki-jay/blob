@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import laugh from '@/assets/icons/laugh.svg?raw';
 import { newId } from '@/lib/messages';
-import { REACTIONS, type AnchorDescriptor, type Drafts, type Message, type Reaction, type Thread } from '@/lib/types';
+import { REACTIONS, type Drafts, type Message, type Reaction, type Thread } from '@/lib/types';
 import { send, useDraft } from './client';
+import { threadLabel } from './format';
 import { Leaving } from './presence';
 import { Icon, icons } from './ui';
 
@@ -204,7 +205,7 @@ function TagInput({
 
 export function NewCommentTag({
   element,
-  anchor,
+  label,
   text,
   onText,
   phase,
@@ -212,7 +213,8 @@ export function NewCommentTag({
   onClose,
 }: {
   element: Element;
-  anchor: AnchorDescriptor;
+  /** What the comment will be pinned to, in words. */
+  label: string;
   text: string;
   onText: (text: string) => void;
   phase: SavePhase;
@@ -223,7 +225,7 @@ export function NewCommentTag({
     <TagShell
       element={element}
       title="New comment"
-      label={anchor.label}
+      label={label}
       onClose={onClose}
       footer={
         <TagInput
@@ -489,7 +491,7 @@ export function ThreadTag({
     <TagShell
       element={element}
       title="Comment"
-      label={thread.anchor.label}
+      label={threadLabel(thread)}
       onClose={onClose}
       actions={
         <button type="button" className="tag-reply-btn" aria-label="Resolve conversation" onClick={() => void resolve()}>

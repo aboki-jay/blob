@@ -11,7 +11,7 @@ import { hostLabel, type PageInfo } from '@/lib/page';
 import type { BlobData, Drafts, Thread } from '@/lib/types';
 import { send, useDraft, type AccountControls } from './client';
 import type { SavePhase } from './components';
-import { byRecent, dayLabel, groupBySite, initials, lastEvent, pageName, plural, shortTime, stamp } from './format';
+import { byRecent, dayLabel, groupBySite, initials, lastEvent, pageName, plural, shortTime, stamp, threadLabel } from './format';
 import { pageIcon, type Located } from './hooks';
 import { Avatar, Button, Icon, Notice, SiteCard, StorageNote, icons } from './ui';
 
@@ -87,7 +87,7 @@ function ThreadRow({
         <span className="activity__main">
           <span className="activity__top">
             <span className="medium clip">{lastEvent(thread)}</span>
-            <span className="anchor-tag clip" title={thread.anchor.label}><Icon svg={icons.file} />{thread.anchor.label}</span>
+            <span className="anchor-tag clip" title={threadLabel(thread)}><Icon svg={icons.file} />{threadLabel(thread)}</span>
             <span className="muted">{shortTime(thread.updatedAt, now)}</span>
           </span>
           <span className="activity__preview">{last?.body}</span>
@@ -144,6 +144,9 @@ function EmptyState({ title, body, action }: { title: string; body: string; acti
 
 /* ---------- Activity: this website ---------- */
 
+/** "1 of 3 locations unavailable": some of a comment's elements can no longer be found. */
+const partlyMissing = (place: Located) => `${place.missing} of ${place.total} locations unavailable`;
+
 export function Activity({
   data,
   page,
@@ -169,9 +172,10 @@ export function Activity({
   const title = document.title.trim() || page.host;
 
   const detail = (thread: Thread, withPage: boolean) => {
-    const parts = [withPage ? (data.pages[thread.pageKey]?.label ?? '') : '', thread.anchor.label];
+    const parts = [withPage ? (data.pages[thread.pageKey]?.label ?? '') : '', threadLabel(thread)];
     if (thread.status === 'resolved') parts.push('Resolved');
     else if (!withPage && located[thread.id]?.status === 'unavailable') parts.push('Location unavailable');
+    else if (!withPage && located[thread.id]?.missing) parts.push(partlyMissing(located[thread.id]!));
     return parts.filter(Boolean).join(' · ');
   };
 
@@ -297,7 +301,7 @@ export function History({
                           key={t.id}
                           thread={t}
                           now={now}
-                          detail={[t.anchor.label, t.status === 'resolved' ? 'Resolved' : ''].filter(Boolean).join(' · ')}
+                          detail={[threadLabel(t), t.status === 'resolved' ? 'Resolved' : ''].filter(Boolean).join(' · ')}
                           onOpen={() => onOpen(t.id)}
                         />
                       ))}
@@ -334,7 +338,7 @@ export function History({
                     <ThreadRow
                       thread={t}
                       now={now}
-                      detail={`${hostLabel(t.origin)} · ${data.pages[t.pageKey]?.label ?? ''} · ${t.anchor.label}`}
+                      detail={`${hostLabel(t.origin)} · ${data.pages[t.pageKey]?.label ?? ''} · ${threadLabel(t)}`}
                       onOpen={() => onOpen(t.id)}
                     />
                   </ul>
@@ -343,7 +347,7 @@ export function History({
                     <Button
                       variant="outline"
                       onClick={async () => setFailed((await onReopen(t.id)) ? null : t.id)}
-                      aria-label={`Reopen conversation on ${t.anchor.label}`}
+                      aria-label={`Reopen conversation on ${threadLabel(t)}`}
                     >
                       Reopen
                     </Button>
@@ -397,6 +401,8 @@ export function ThreadView({
   const [sharePanel, setSharePanel] = useState<{ drawer: HTMLElement; fromPointer: boolean } | null>(null);
   const onThisPage = thread.pageKey === page.key;
   const unavailable = onThisPage && located?.status === 'unavailable';
+  // Pinned to several elements, and only some of them can still be found.
+  const partly = onThisPage && located?.status === 'found' && located.missing > 0 ? located : undefined;
   const [text, setText] = useDraft(`reply:${thread.id}`, drafts, loaded);
   const [phase, setPhase] = useState<SavePhase>('idle');
   const [emptyReply, setEmptyReply] = useState(false);
@@ -465,7 +471,7 @@ export function ThreadView({
       </button>
       <div className="thread-target">
         <div className="thread-heading">
-          <h1 title={thread.anchor.label}>Pinned to “{thread.anchor.label}”</h1>
+          <h1 title={threadLabel(thread)}>Pinned to “{threadLabel(thread)}”</h1>
           <div className="thread-controls">
             <button type="button" className="icon-btn thread-check" data-tip-side="left"
               aria-label={resolved ? 'Reopen thread' : 'Resolve'} aria-pressed={resolved}
@@ -512,13 +518,26 @@ export function ThreadView({
       {unavailable && thread.status === 'open' && (
         <>
           <Notice title="Location unavailable">
-            This page changed, and Blob can’t find the part this comment was attached to. Your conversation is safe.
+            This page changed, and Blob can’t find the {located && located.total > 1 ? 'parts' : 'part'} this comment was attached to. Your conversation is safe.
           </Notice>
           <div className="stack gap8">
             <p className="t12 medium">Previous location</p>
             <div className="card t12" style={{ padding: 12 }}>
-              {thread.anchor.label}
+              {threadLabel(thread)}
             </div>
+            <Button block onClick={onReattach}>
+              Choose a new location
+            </Button>
+          </div>
+        </>
+      )}
+
+      {partly && thread.status === 'open' && (
+        <>
+          <Notice title={partlyMissing(partly)}>
+            This page changed, and Blob can’t find some of the parts this comment was attached to. Your conversation is safe.
+          </Notice>
+          <div className="stack gap8">
             <Button block onClick={onReattach}>
               Choose a new location
             </Button>
@@ -628,7 +647,7 @@ export function ThreadView({
       {sharePanel && createPortal(
         <ShareSheet account={account} record={shareRecord} actions={shareActions}
           fromPointer={sharePanel.fromPointer}
-          ownReplies={ownRepliesIn(thread)} pageDetail={pageDetail} anchorLabel={thread.anchor.label}
+          ownReplies={ownRepliesIn(thread)} pageDetail={pageDetail} anchorLabel={threadLabel(thread)}
           onClose={() => setSharePanel(null)} />, sharePanel.drawer)}
     </div>
   );

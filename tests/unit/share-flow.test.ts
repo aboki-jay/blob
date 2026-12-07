@@ -4,7 +4,7 @@ import { handleRequest, type HandlerDeps } from '@/lib/handler';
 import { parseRequest } from '@/lib/messages';
 import { createShareService, othersIn, ownRepliesIn, shareViewFor } from '@/lib/share';
 import { BlobStore, KEYS, SESSION_KEY, parseAccount } from '@/lib/storage/store';
-import type { Thread } from '@/lib/types';
+import { SCHEMA_VERSION, type Thread } from '@/lib/types';
 import { handle } from '../../worker/api/src/index';
 import { ApiStore, RULES } from '../../worker/api/src/store';
 import { DAY, START, createServer, newShare, type Server } from './api-helpers';
@@ -28,10 +28,12 @@ const drawer = { fromExtensionPage: false, pageOrigin: 'https://example.com' };
 const API = 'http://localhost';
 const HREF = 'https://ada:hunter2@example.com/pricing?token=SECRET&plan=team#top';
 
-function setup(options: { area?: FakeArea; server?: Server; apiUrl?: string } = {}) {
+function setup(options: { area?: FakeArea; server?: Server; apiUrl?: string; deviceOnTestClock?: boolean } = {}) {
   const server = options.server ?? createServer();
   const area = options.area ?? new FakeArea(); // chrome.storage.local: what is saved to disk
-  const store = new BlobStore(area);
+  // `deviceOnTestClock`: comments made on the device are timed by the test's clock, for a test whose
+  // outcome would otherwise depend on the day it is run.
+  const store = options.deviceOnTestClock ? new BlobStore(area, () => new Date(server.clock.now).toISOString()) : new BlobStore(area);
   /** `down`: nothing arrives. `dropAnswers`: the server acts, then its answer is lost. `drop`: the same, for chosen requests. */
   const net = { down: false, dropAnswers: false, drop: undefined as ((method: string, url: string) => boolean) | undefined, calls: [] as { method: string; path: string; body: any }[] };
   const who = { name: 'Ada Lovelace' };
@@ -401,9 +403,34 @@ describe('sharing: Share and copy link', () => {
   });
 });
 
+describe('sharing: a comment pinned to several elements', () => {
+  it('uploads the first element’s description only, named so a reader knows there are more', async () => {
+    const t = setup();
+    const second = anchor({ selector: '#two', tag: 'section', label: 'Section “Two”', text: 'Second card only' });
+    const third = anchor({ selector: '#three', tag: 'section', label: 'Section “Three”', text: 'Third card only' });
+    const threadId = id();
+    await t.ask({ type: 'thread/create', id: threadId, messageId: id(), href: HREF, title: 'Pricing', anchor: anchor(), more: [second, third], body: 'All three of these' });
+    await t.signIn();
+    const made = await t.create(threadId);
+
+    const [upload] = t.uploads();
+    expect(Object.keys(upload!.body).sort()).toEqual(['anchor', 'expires', 'id', 'messages', 'page']);
+    expect(upload!.body.anchor).toEqual({ ...anchor(), label: 'Button “Explore our work” and 2 more' });
+    // Nothing of the other two elements leaves the device.
+    expect(JSON.stringify(t.net.calls)).not.toMatch(/Second card only|Third card only|#two|#three/);
+    // What a reader is shown.
+    const read = await (await recipient(t.server)).open(made.url);
+    expect(read.body.share.anchor.label).toBe('Button “Explore our work” and 2 more');
+    // The device still has all three.
+    expect(await t.thread(threadId)).toMatchObject({ anchor: anchor(), more: [second, third], share: { state: 'active' } });
+  });
+});
+
 describe('sharing: expiry and Stop sharing', () => {
   it('ends at the server’s deadline exactly, counted from creation; reading and replying do not extend it', async () => {
-    const t = setup();
+    // Without this the owner's follow-up is timed by today's date, and sorts after Grace's reply once
+    // today is later than the test's made-up deadline (it began failing on 5 December 2026).
+    const t = setup({ deviceOnTestClock: true });
     const threadId = await t.comment();
     await t.reply(threadId, 'My own follow-up');
     await t.signIn();
@@ -751,7 +778,7 @@ describe('saved data', () => {
     const t = setup({ area });
     expect(await t.thread(old.id)).toEqual(old);
     await t.reply(old.id, 'Written after the update');
-    expect((area.items[KEYS.data] as { version: number }).version).toBe(4);
+    expect((area.items[KEYS.data] as { version: number }).version).toBe(SCHEMA_VERSION);
     expect((await t.view(old.id)).view).toEqual({ kind: 'local' });
     expect([ownRepliesIn(await t.thread(old.id)), othersIn(await t.thread(old.id))]).toEqual([1, 0]);
   });
