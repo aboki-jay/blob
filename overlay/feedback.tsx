@@ -68,7 +68,7 @@ export function Feedback({ onBack }: { onBack: () => void }) {
 
   return <section className="pane feedback">
     <header className="history-head">
-      <button className="view-close" aria-label="Close feedback" onClick={onBack}><Icon svg={icons.x} /></button>
+      <button className="view-close" aria-label="Close feedback" data-tip-side="right" onClick={onBack}><Icon svg={icons.x} /></button>
       <h1>Give feedback</h1>
     </header>
     <div className="feedback-form">

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
-import { OVERLAY_TAG } from '@/lib/anchor';
+import { OVERLAY_TAG, elementsInBox, type Box } from '@/lib/anchor';
 import { THEMES, type AnchorDescriptor, type Theme } from '@/lib/types';
 import moon from '@/assets/icons/moon.svg?raw';
 import sun from '@/assets/icons/sun-dim.svg?raw';
@@ -7,8 +7,10 @@ import monitor from '@/assets/icons/monitor-cog.svg?raw';
 import navAvatarHead from '@/assets/icons/nav-avatar-head.svg?raw';
 import navAvatarBody from '@/assets/icons/nav-avatar-body.svg?raw';
 import navInbox from '@/assets/icons/nav-inbox.svg?raw';
-import { send } from './client';
+import logIn from '@/assets/icons/log-in.svg?raw';
+import { send, type AccountControls } from './client';
 import { Feedback } from './feedback';
+import { initials, plural } from './format';
 import { Avatar, Icon, StorageNote, icons } from './ui';
 
 const viewport = () => ({ w: document.documentElement.clientWidth || innerWidth, h: innerHeight });
@@ -120,6 +122,7 @@ const themeIcons: Record<Theme, string> = { Dark: moon, Light: sun, System: moni
 
 export function Drawer({
   theme,
+  account,
   tag,
   section,
   onSection,
@@ -127,6 +130,8 @@ export function Drawer({
   children,
 }: {
   theme: Theme;
+  /** Who is signed in, and how to sign in or out. Left out where the drawer is only a frame for a comment. */
+  account?: AccountControls;
   tag?: Element | null;
   section: Section | null;
   onSection: (section: Section) => void;
@@ -141,6 +146,8 @@ export function Drawer({
     setThemeError(!result.ok);
   };
   const profile = useRef<HTMLDetailsElement>(null);
+  const who = account?.account ?? null;
+  const letters = who ? initials(who.name) : undefined;
   const navigate = (next: Section) => {
     setFeedback(false);
     if (profile.current) profile.current.open = false;
@@ -167,7 +174,7 @@ export function Drawer({
           <Icon svg={icons.mascot} />
           <span className="clip">{tag ? 'Comment' : 'Blob: Collaborative comment for webpage'}</span>
         </div>
-        <button type="button" className="drawer__close" aria-label="Close Blob" onClick={onClose}>
+        <button type="button" className="drawer__close" aria-label="Close Blob" data-tip-side="left" onClick={onClose}>
           <Icon svg={icons.x} />
         </button>
       </div>
@@ -178,7 +185,8 @@ export function Drawer({
             type="button"
             className="rail__history"
             aria-label="History"
-            title="History"
+            data-tip-side="left"
+            data-tip-text="Your history"
             aria-current={section === 'history' ? 'page' : undefined}
             disabled={section === null}
             onClick={() => navigate('history')}
@@ -191,7 +199,7 @@ export function Drawer({
               type="button"
               className="rail__item"
               aria-label="Comments on this website"
-              title="Comments on this website"
+              data-tip-side="left"
               aria-current={section === 'activity' ? 'page' : undefined}
               disabled={section === null}
               onClick={() => navigate('activity')}
@@ -204,7 +212,7 @@ export function Drawer({
               type="button"
               className="rail__item"
               aria-label="Private rooms are not available yet"
-              title="Private rooms are not available yet"
+              data-tip-side="left"
               aria-disabled="true"
             >
               <span>
@@ -213,9 +221,10 @@ export function Drawer({
             </button>
           </div>
           <details className="profile" ref={profile}>
-            <summary aria-label="Guest profile"><Avatar /></summary>
+            <summary aria-label={who ? `Profile: ${who.name}` : 'Guest profile'} data-tip-side="left" data-tip-text="Your profile"><Avatar letters={letters} /></summary>
             <div className="profile-menu">
-              <div className="profile-id"><Avatar small /><div><strong>Guest</strong><p>Stored on this device</p></div></div>
+              {/* Signing in does not move anything: comments are on this device either way. */}
+              <div className="profile-id"><Avatar small letters={letters} /><div className="profile-who"><strong className="clip">{who ? who.name : 'Guest'}</strong><p>{who ? 'Signed in · comments stay on this device' : 'Stored on this device'}</p></div></div>
               <details className="profile-settings"><summary><Icon svg={icons.settings} />Settings</summary><StorageNote /></details>
               <button onClick={() => { setFeedback(true); if (profile.current) profile.current.open = false; }}>
                 <Icon svg={icons.message} />Feedback
@@ -225,6 +234,17 @@ export function Drawer({
                   onClick={() => void chooseTheme(value)}><Icon svg={themeIcons[value]} />{value}</button>)}
               </div>
               {themeError && <p className="t12 danger" role="alert">Couldn’t save appearance. Please try again.</p>}
+              {who && (
+                <button className="profile-account" disabled={account?.busy} onClick={() => void account?.signOut()}>
+                  <Icon svg={logIn} className="icon--flip" />Sign out
+                </button>
+              )}
+              {!who && account?.available && (
+                <button className="profile-account" disabled={account.busy} onClick={() => void account.signIn()}>
+                  <Icon svg={logIn} />Sign in with Google
+                </button>
+              )}
+              {!who && account?.failed && <p className="t12 danger" role="alert">Couldn’t sign in. Try again.</p>}
             </div>
           </details>
         </nav>
@@ -267,16 +287,57 @@ function scrollPanelUnder(x: number, y: number, dx: number, dy: number): boolean
   return false;
 }
 
+interface Drag {
+  box: Box;
+  elements: Element[];
+  /** The box holds more elements than one comment can be pinned to. */
+  more: boolean;
+}
+
+const boxBetween = (a: { x: number; y: number }, b: { x: number; y: number }): Box => ({
+  left: Math.min(a.x, b.x),
+  top: Math.min(a.y, b.y),
+  right: Math.max(a.x, b.x),
+  bottom: Math.max(a.y, b.y),
+});
+
+/**
+ * Choosing where a comment goes. A click chooses the element under the
+ * pointer. Pressing and dragging draws a box, and every element wholly inside
+ * it is chosen together.
+ */
 export function Picker({
   hint,
   onPick,
 }: {
   hint: string;
-  onPick: (element: Element, point?: { x: number; y: number }) => void;
+  /** The elements chosen, in page order. `point` is where a single one was clicked. */
+  onPick: (elements: Element[], point?: { x: number; y: number }) => void;
 }) {
   const [box, setBox] = useState<DOMRect | null>(null);
+  const [drag, setDrag] = useState<Drag | null>(null);
   const pointer = useRef<{ x: number; y: number } | null>(null);
   const catcher = useRef<HTMLDivElement>(null);
+  /** Where the button went down, until it comes up again. */
+  const press = useRef<{ x: number; y: number } | null>(null);
+  /** The drag in progress, for listeners that outlive a render. */
+  const dragging = useRef(false);
+  /** The click that follows a drag is part of the drag, not a choice. */
+  const skipClick = useRef(false);
+  const finish = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(finish.current), []);
+
+  const dragTo = (to: { x: number; y: number }) => {
+    if (!press.current) return;
+    const area = boxBetween(press.current, to);
+    setDrag({ box: area, ...elementsInBox(area) });
+  };
+
+  const stopDrag = () => {
+    press.current = null;
+    dragging.current = false;
+    setDrag(null);
+  };
 
   // The layer covers the page, so the wheel never reaches a panel that scrolls
   // on its own (common in web apps). Pass it on. The page itself needs no help:
@@ -298,7 +359,9 @@ export function Picker({
   useEffect(() => {
     const refresh = () => {
       const p = pointer.current;
-      setBox(p ? (pageElementAt(p.x, p.y)?.getBoundingClientRect() ?? null) : null);
+      // The page moved under a box being drawn: what is inside it has changed.
+      if (dragging.current && p) dragTo(p);
+      else setBox(p ? (pageElementAt(p.x, p.y)?.getBoundingClientRect() ?? null) : null);
     };
     // Keyboard route: Tab to something on the page, then press Enter.
     const onKey = (event: globalThis.KeyboardEvent) => {
@@ -307,7 +370,7 @@ export function Picker({
       if (!focused || focused === document.body || focused.localName === OVERLAY_TAG) return;
       event.preventDefault();
       event.stopPropagation();
-      onPick(focused);
+      onPick([focused]);
     };
     const onFocus = () => {
       const focused = document.activeElement;
@@ -326,7 +389,16 @@ export function Picker({
     };
   }, [onPick]);
 
-  const hintTop = box ? (box.top > 52 ? box.top - 44 : box.bottom + 8) : 0;
+  const hintBox = drag ? drag.box : box;
+  const hintTop = hintBox ? (hintBox.top > 52 ? hintBox.top - 44 : hintBox.bottom + 8) : 0;
+  const count = drag?.elements.length ?? 0;
+  const dragHint = !drag
+    ? ''
+    : drag.more
+      ? `${count} selected, the most allowed`
+      : count === 0
+        ? 'Drag over the elements to select'
+        : `${plural(count, 'element')} selected`;
 
   return (
     <>
@@ -334,20 +406,72 @@ export function Picker({
       <div
         ref={catcher}
         className="catcher"
-        onPointerMove={(event) => {
-          pointer.current = { x: event.clientX, y: event.clientY };
-          setBox(pageElementAt(event.clientX, event.clientY)?.getBoundingClientRect() ?? null);
+        // Pressing here must not start a text selection on the page or move its focus.
+        onMouseDown={(event) => event.preventDefault()}
+        onPointerDown={(event) => {
+          skipClick.current = false;
+          // A drag needs a pointer that can hover; a finger scrolls the page instead.
+          if (event.button !== 0 || event.pointerType === 'touch') return;
+          press.current = { x: event.clientX, y: event.clientY };
+          // Keeps the drag coming here even when it passes over Blob's own controls.
+          event.currentTarget.setPointerCapture(event.pointerId);
         }}
+        onPointerMove={(event) => {
+          const at = { x: event.clientX, y: event.clientY };
+          pointer.current = at;
+          const from = press.current;
+          if (from && (dragging.current || Math.hypot(at.x - from.x, at.y - from.y) >= DRAG_THRESHOLD)) {
+            dragging.current = true;
+            setBox(null);
+            dragTo(at);
+            return;
+          }
+          setBox(pageElementAt(at.x, at.y)?.getBoundingClientRect() ?? null);
+        }}
+        onPointerUp={(event) => {
+          if (!dragging.current || !press.current) {
+            press.current = null;
+            return;
+          }
+          const { elements } = elementsInBox(boxBetween(press.current, { x: event.clientX, y: event.clientY }));
+          stopDrag();
+          skipClick.current = true;
+          // Wait until the browser has finished with this press before the layer
+          // goes away, so that no part of it lands on the page underneath.
+          if (elements.length) finish.current = setTimeout(() => onPick(elements), 0);
+          // A box that held nothing: back to pointing at what is under the pointer.
+          else setBox(pageElementAt(event.clientX, event.clientY)?.getBoundingClientRect() ?? null);
+        }}
+        onPointerCancel={stopDrag}
         onPointerLeave={() => {
+          if (press.current) return;
           pointer.current = null;
           setBox(null);
         }}
         onClick={(event) => {
+          if (skipClick.current) {
+            skipClick.current = false;
+            return;
+          }
           const element = pageElementAt(event.clientX, event.clientY);
-          if (element) onPick(element, { x: event.clientX, y: event.clientY });
+          if (element) onPick([element], { x: event.clientX, y: event.clientY });
         }}
       />
-      {box && (
+      {drag && (
+        <>
+          {drag.elements.map((element, index) => (
+            <Outline key={index} element={element} />
+          ))}
+          <div
+            className="marquee"
+            style={{ left: drag.box.left, top: drag.box.top, width: drag.box.right - drag.box.left, height: drag.box.bottom - drag.box.top }}
+          />
+          <div className="hint" style={{ left: clamp(drag.box.left, 8, viewport().w - 240), top: hintTop }}>
+            {dragHint}
+          </div>
+        </>
+      )}
+      {box && !drag && (
         <>
           <div className="outline" style={{ left: box.left, top: box.top, width: box.width, height: box.height }} />
           <div className="hint" style={{ left: clamp(box.left, 8, viewport().w - 240), top: hintTop }}>
@@ -375,8 +499,30 @@ export function Bar({ children, actions }: { children: ReactNode; actions: React
  * Guest navigation while choosing a comment location (Figma "Bottom navigation").
  * Collapsed, it shows icons only, and a pill naming whatever is pointed at or
  * focused appears just under the bar. Expanded, the names are written out.
+ *
+ * What it is given, for whoever shapes how it looks:
+ * - `account.account`: who is signed in (`{ name }`), or null for a guest.
+ * - `account.available`: false where this copy of Blob cannot sign in; the
+ *   Sign in control is then switched off, as before.
+ * - `account.signIn()`: opens Google's window. `account.busy` is true
+ *   meanwhile; `account.failed` is true after an attempt that did not work
+ *   (closing Google's window does not count).
+ * - `resolvedCount`: resolved conversations saved on this device, a real number.
+ * There is no Inbox yet (it is outside Milestone 2), so there is no Inbox count
+ * to give, and none must be shown.
  */
-export function GuestNav({ onExit, onResolved }: { onExit: () => void; onResolved: () => void }) {
+export function GuestNav({
+  onExit,
+  onResolved,
+  account,
+  resolvedCount,
+}: {
+  onExit: () => void;
+  onResolved: () => void;
+  account: AccountControls;
+  resolvedCount: number;
+}) {
+  const who = account.account;
   const [expanded, setExpanded] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const avatar = useRef<HTMLButtonElement>(null);
@@ -424,27 +570,44 @@ export function GuestNav({ onExit, onResolved }: { onExit: () => void; onResolve
         {expanded && 'Comment'}
         {tip('Comment')}
       </span>
-      <button className="nav-item nav-secondary" disabled aria-label="Inbox unavailable for guests">
+      <button className="nav-item nav-secondary" disabled aria-label={who ? 'Inbox is not available yet' : 'Inbox unavailable for guests'}>
         <Icon svg={navInbox} />
         {expanded && 'Inbox'}
-        {tip('Inbox unavailable for guests')}
+        {tip(who ? 'Inbox is not available yet' : 'Inbox unavailable for guests')}
       </button>
-      <button className="nav-item nav-secondary" aria-label="Resolved conversations" onClick={onResolved}>
+      <button className="nav-item nav-secondary" aria-label={who ? `Resolved conversations (${resolvedCount})` : 'Resolved conversations'} onClick={onResolved}>
         <Icon svg={icons.resolved} />
         {expanded && 'Resolved'}
+        {/* The signed-in design shows how many; the guest design does not. */}
+        {expanded && who && <span className="nav-count" aria-hidden="true">{resolvedCount}</span>}
         {tip('Resolved')}
       </button>
       <span className="nav-divider" aria-hidden="true" />
       <span className="nav-profile">
-        <button ref={avatar} type="button" className="nav-item nav-avatar" aria-label="Guest profile"
-          aria-expanded={profileOpen} onClick={() => setProfileOpen(!profileOpen)}>
-          <span className="nav-portrait" aria-hidden="true">
-            <Icon svg={navAvatarHead} />
-            <Icon svg={navAvatarBody} />
+        {who ? (
+          // Signed in: their initials. Nothing opens from here yet; signing out is in the drawer's profile menu.
+          <span className="nav-item nav-avatar nav-avatar--account" role="img" aria-label={`Signed in as ${who.name}`} tabIndex={0}>
+            <span className="nav-initials" aria-hidden="true">{initials(who.name)}</span>
+            {tip(who.name)}
           </span>
-          {!profileOpen && tip('Guest')}
-        </button>
-        {profileOpen && <button type="button" className="nav-sign-in" disabled>Sign in</button>}
+        ) : (
+          <>
+            <button ref={avatar} type="button" className="nav-item nav-avatar" aria-label="Guest profile"
+              aria-expanded={profileOpen} onClick={() => setProfileOpen(!profileOpen)}>
+              <span className="nav-portrait" aria-hidden="true">
+                <Icon svg={navAvatarHead} />
+                <Icon svg={navAvatarBody} />
+              </span>
+              {!profileOpen && tip('Guest')}
+            </button>
+            {profileOpen && (
+              <button type="button" className="nav-sign-in" disabled={!account.available || account.busy} onClick={() => void account.signIn()}>
+                Sign in
+              </button>
+            )}
+          </>
+        )}
+        {!who && account.failed && <span className="nav-note" role="alert">Couldn’t sign in. Try again.</span>}
       </span>
       <button className="nav-exit" onClick={onExit}>
         Exit

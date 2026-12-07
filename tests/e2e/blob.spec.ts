@@ -1,6 +1,8 @@
 import { fileURLToPath } from 'node:url';
 import { HOST, ORIGIN } from './origin.mjs';
 import { test as base, chromium, expect, type BrowserContext, type Page, type Worker } from '@playwright/test';
+import { handle } from '../../worker/api/src/index';
+import { createServer } from '../unit/api-helpers';
 
 /**
  * Drives Blob in a real browser on local fixture pages. Two ways to run:
@@ -285,7 +287,25 @@ test('guest journey: comment, reload, reply, resolve, reopen', async ({ page, dr
   await expect(drawer(page).locator('.message')).toHaveCount(3);
 
   // Resolve: the pin goes, the conversation stays and is listed under Resolved.
-  await page.getByRole('button', { name: 'Resolve', exact: true }).click();
+  const resolve = drawer(page).getByRole('button', { name: 'Resolve', exact: true });
+  const offsets = await resolve.evaluate(button => {
+    const center = (el: Element) => {
+      const box = el.getBoundingClientRect();
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    };
+    const control = center(button);
+    const icon = center(button.querySelector('svg')!);
+    const title = center(button.closest('.thread-heading')!.querySelector('h1')!);
+    return [icon.x - control.x, icon.y - control.y, title.y - control.y];
+  });
+  for (const offset of offsets) expect(Math.abs(offset)).toBeLessThan(0.5);
+  await resolve.click();
+  await expect(drawer(page)).toContainText('Resolved by you');
+  const reopen = drawer(page).getByRole('button', { name: 'Reopen thread' });
+  await expect(reopen).toHaveAttribute('aria-pressed', 'true');
+  await reopen.press('Enter');
+  await expect(drawer(page).getByRole('button', { name: 'Send reply' })).toBeDisabled();
+  await drawer(page).getByRole('button', { name: 'Resolve', exact: true }).press('Enter');
   await expect(drawer(page)).toContainText('Resolved by you');
   await expect(pins(page)).toHaveCount(0);
   await page.getByRole('button', { name: 'Back to activity' }).click();
@@ -331,6 +351,61 @@ test('pages on the same website stay separate, and History groups them', async (
   await driver.open(page);
   await expect(pins(page)).toHaveCount(1);
   expect(await pinGap(page, '#hero')).toBeLessThan(3);
+});
+
+test('History filter floats over the list and Website limits results to the current origin', async ({ page, driver }, testInfo) => {
+  test.skip(!HARNESS, 'Seeds a second website in the storage stand-in.');
+  await driver.open(page);
+  await continueAsGuest(page);
+  await comment(page, '#hero', 'Review this heading');
+  await page.evaluate(async () => {
+    const key = 'blob:data';
+    const data = (await chrome.storage.local.get(key))[key];
+    const original = Object.values(data.threads)[0] as import('../../lib/types').Thread;
+    const origin = 'https://other.example';
+    data.threads.other = { ...original, id: 'other', origin, pageKey: origin + '/' };
+    await chrome.storage.local.set({ [key]: data });
+  });
+  await blob(page).click();
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  const history = drawer(page);
+  const sites = history.locator('.history-site');
+  await expect(sites).toHaveCount(2);
+  const bounds = await sites.first().boundingBox();
+  const trigger = history.getByRole('button', { name: 'Filter', exact: true });
+  await trigger.click();
+  const menu = history.getByRole('menu', { name: 'History filter' });
+  await expect(menu.getByRole('menuitemradio')).toHaveText(['All', 'Resolved', 'Website']);
+  await expect(menu).toHaveCSS('width', '206px');
+  await expect(menu).toHaveCSS('height', '156px');
+  await expect(menu.getByRole('menuitemradio').first()).toHaveCSS('font-family', /Blob Inter/);
+  expect(await sites.first().boundingBox()).toEqual(bounds);
+  await history.getByRole('heading', { name: 'History' }).hover();
+  const capture = testInfo.outputPath('history-filter.png');
+  await history.screenshot({ path: capture });
+  await testInfo.attach('History filter', { path: capture, contentType: 'image/png' });
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+  await trigger.press('ArrowDown');
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await expect(sites).toHaveCount(1);
+  await expect(sites.first()).toHaveAttribute('aria-label', HOST);
+  await history.getByRole('button', { name: 'Website', exact: true }).click();
+  await menu.getByRole('menuitemradio', { name: 'Resolved' }).click();
+  await expect(history.getByText('No resolved conversations')).toBeVisible();
+  await history.getByRole('button', { name: 'Resolved', exact: true }).click();
+  await menu.getByRole('menuitemradio', { name: 'All' }).click();
+  await expect(sites).toHaveCount(2);
+  await trigger.click();
+  await history.getByRole('heading', { name: 'History' }).click();
+  await expect(menu).toBeHidden();
+  await page.setViewportSize({ width: 320, height: 640 });
+  await trigger.click();
+  const menuBox = (await menu.boundingBox())!;
+  const drawerBox = (await history.boundingBox())!;
+  expect(menuBox.x).toBeGreaterThanOrEqual(drawerBox.x);
+  expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(drawerBox.x + drawerBox.width);
 });
 
 test('anchoring: repeated text, moved target, removed target, reattach', async ({ page, driver }) => {
@@ -395,6 +470,170 @@ test('Escape cancels choosing, and the page works normally afterwards', async ({
   await blob(page).click();
   await pick(page, '#intro');
   await expect(page.getByRole('textbox', { name: 'Comment' })).toHaveValue('Unfinished thought');
+});
+
+/** Presses at one point of the page and drags to another, leaving the button down. */
+async function dragBox(page: Page, from: { x: number; y: number }, to: { x: number; y: number }) {
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2, { steps: 4 });
+  await page.mouse.move(to.x, to.y, { steps: 4 });
+}
+
+/** A box that just surrounds everything between two elements of the page. */
+async function boxAround(page: Page, first: string, last: string) {
+  const a = (await page.locator(first).boundingBox())!;
+  const b = (await page.locator(last).boundingBox())!;
+  return {
+    from: { x: Math.min(a.x, b.x) - 10, y: Math.min(a.y, b.y) - 10 },
+    to: { x: Math.max(a.x + a.width, b.x + b.width) + 10, y: Math.max(a.y + a.height, b.y + b.height) + 10 },
+  };
+}
+
+async function startChoosing(page: Page) {
+  if (!(await drawer(page).isVisible())) await blob(page).click();
+  await page.getByRole('button', { name: 'Add a Blob' }).first().click();
+  await expect(page.locator('blob-overlay .catcher')).toBeVisible();
+}
+
+test('dragging a box: one comment pinned to several elements', async ({ page, driver }) => {
+  await driver.open(page);
+  await continueAsGuest(page);
+  const outlines = page.locator('blob-overlay .outline');
+  const marquee = page.locator('blob-overlay .marquee');
+  const card = (n: number) => `.cards section:nth-of-type(${n})`;
+
+  // Everything the page itself is sent while a box is drawn. Blob's own layer
+  // shows up here as its host element, which is left out.
+  await page.evaluate(() => {
+    const seen: string[] = ((window as any).pageEvents = []);
+    for (const type of ['pointerdown', 'mousedown', 'click', 'selectstart', 'dragstart']) {
+      document.addEventListener(type, (event) => {
+        const target = event.target as Element | null;
+        if (target?.localName !== 'blob-overlay') seen.push(`${type} on ${target?.localName}`);
+      }, true);
+    }
+  });
+  const pageEvents = () => page.evaluate(() => (window as any).pageEvents as string[]);
+  const selection = () => page.evaluate(() => getSelection()?.toString() ?? '');
+
+  // Escape in the middle of a drag, started and ended on the page's own button:
+  // choosing stops, nothing is chosen, and the button is not pressed.
+  await startChoosing(page);
+  const hero = (await page.locator('#hero').boundingBox())!;
+  await dragBox(page, { x: hero.x + 10, y: hero.y + 10 }, { x: hero.x + 60, y: hero.y + 30 });
+  await expect(marquee).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('blob-overlay .catcher')).toHaveCount(0);
+  await expect(marquee).toHaveCount(0);
+  await page.mouse.up();
+  await expect(composer(page)).toBeHidden();
+  expect(await page.evaluate(() => (window as any).heroClicks ?? 0)).toBe(0);
+  await expect(page).toHaveTitle('Studio — Example website');
+
+  // A box around the whole row of cards chooses the three cards, not the row.
+  await startChoosing(page);
+  await page.locator('.cards').scrollIntoViewIfNeeded();
+  const row = await boxAround(page, '.cards', '.cards');
+  await dragBox(page, row.from, row.to);
+  await expect(outlines).toHaveCount(3);
+  await expect(page.getByText('3 elements selected')).toBeVisible();
+
+  // Pulling the box back so that it cuts the third card leaves two.
+  const two = await boxAround(page, card(1), card(2));
+  await page.mouse.move(two.to.x, two.to.y, { steps: 4 });
+  await expect(marquee).toBeVisible();
+  await expect(outlines).toHaveCount(2);
+  await expect(page.getByText('2 elements selected')).toBeVisible();
+  await page.mouse.up();
+
+  // The comment card opens for both, with both outlined.
+  await expect(composer(page)).toContainText('and 1 more');
+  await expect(marquee).toHaveCount(0);
+  await expect(outlines).toHaveCount(2);
+  // Nothing reached the page: no press, no click, no text selected.
+  expect(await pageEvents()).toEqual([]);
+  expect(await selection()).toBe('');
+  expect(await page.evaluate(() => (window as any).heroClicks ?? 0)).toBe(0);
+
+  await page.getByRole('textbox', { name: 'Comment' }).fill('These two cards');
+  await page.getByRole('button', { name: 'Post comment' }).click();
+  await expect(tag(page).locator('.tag-comment')).toContainText('These two cards');
+  // One numbered pin, on the corner of the first card; both cards outlined while the comment is open.
+  await expect(pins(page)).toHaveCount(1);
+  expect(await pinGap(page, card(1))).toBeLessThan(3);
+  await expect(outlines).toHaveCount(2);
+  await page.getByRole('button', { name: 'Close comment', exact: true }).click();
+  await expect(outlines).toHaveCount(0);
+
+  const [saved] = await threads(driver, page);
+  expect(saved).toMatchObject({ number: 1, anchor: { tag: 'section' }, more: [{ tag: 'section' }] });
+  expect(saved.more).toHaveLength(1);
+  expect((await driver.stored(page))['blob:data'].version).toBe(5);
+
+  // After a reload the pin is back and opening it outlines both cards again.
+  await driver.reload(page);
+  await expect(pins(page)).toHaveCount(1);
+  await pins(page).click();
+  await expect(tag(page)).toContainText('and 1 more');
+  await expect(outlines).toHaveCount(2);
+  await page.getByRole('button', { name: 'Close comment', exact: true }).click();
+
+  // The page removes the second card: the pin stays on the first, and the drawer says one is missing.
+  await page.evaluate(() => document.querySelectorAll('.card')[1]!.remove());
+  await expect(pins(page)).toHaveCount(1);
+  expect(await pinGap(page, card(1))).toBeLessThan(3);
+  await blob(page).click();
+  await expect(drawer(page)).toContainText('1 of 2 locations unavailable');
+  await page.getByRole('button', { name: /These two cards/ }).click();
+  await expect(drawer(page)).toContainText('Blob can’t find some of the parts this comment was attached to');
+
+  // Choosing a new location with a box replaces the whole set. Still one conversation.
+  await page.getByRole('button', { name: 'Choose a new location' }).click();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const top = await boxAround(page, 'main > h1', '#intro');
+  await dragBox(page, top.from, top.to);
+  await expect(page.getByText('2 elements selected')).toBeVisible();
+  await page.mouse.up();
+  await expect(page.getByText(/^Move this comment to .* and 1 more\?$/)).toBeVisible();
+  await page.getByRole('button', { name: 'Save location' }).click();
+  await expect(drawer(page)).toContainText('These two cards');
+  await expect(drawer(page)).not.toContainText('locations unavailable');
+  const moved = await threads(driver, page);
+  expect(moved).toHaveLength(1);
+  expect(moved[0]).toMatchObject({ number: 1, anchor: { tag: 'h1' }, more: [{ tag: 'p' }] });
+});
+
+test('dragging a box: a plain click still chooses one element, and a narrow window works', async ({ page, driver }) => {
+  await driver.open(page);
+  await continueAsGuest(page);
+  const selection = () => page.evaluate(() => getSelection()?.toString() ?? '');
+
+  // A plain click chooses one element, exactly as before.
+  await pick(page, '#hero');
+  await expect(composer(page)).toContainText('Pinned to Button “Explore our work”');
+  await expect(composer(page)).not.toContainText('more');
+  await page.keyboard.press('Escape');
+
+  // On a narrow window the box, its message and the card all stay on screen.
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await startChoosing(page);
+  const links = await boxAround(page, 'body > nav', 'body > nav');
+  await dragBox(page, links.from, links.to);
+  // At this width the third link runs off the side of the box, so two are wholly inside it.
+  const message = page.getByText('2 elements selected');
+  await expect(message).toBeVisible();
+  const said = (await message.boundingBox())!;
+  expect(said.x).toBeGreaterThanOrEqual(0);
+  expect(said.x + said.width).toBeLessThanOrEqual(360);
+  await page.mouse.up();
+  await expect(composer(page)).toContainText('and 1 more');
+  const shown = (await composer(page).boundingBox())!;
+  expect(shown.x).toBeGreaterThanOrEqual(0);
+  expect(shown.x + shown.width).toBeLessThanOrEqual(360);
+  expect(await page.evaluate(() => (window as any).heroClicks ?? 0)).toBe(0);
+  expect(await selection()).toBe('');
 });
 
 test('keyboard can reach comment actions and Escape dismisses one layer at a time', async ({ page, driver }) => {
@@ -973,12 +1212,28 @@ test('deleting asks first, then removes the conversation and its replies', async
   await page.getByRole('button', { name: /A reply/ }).click();
   await expect(drawer(page).locator('.message')).toHaveCount(2);
 
-  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.setViewportSize({ width: 320, height: 740 });
+  // A website can force its own font on everything, and that reaches Blob's
+  // text. A wide one must not push the menu out of the drawer: this is wider
+  // than the fonts CI's Linux machine falls back to, where the menu once ran
+  // off the side.
+  await page.addStyleTag({ content: '* { font-family: "Courier New", monospace !important; letter-spacing: 5px !important; }' });
+  const more = drawer(page).getByRole('button', { name: 'More actions' });
+  await more.press('ArrowDown');
+  const deleteItem = drawer(page).getByRole('menuitem', { name: 'Delete conversation…' });
+  await expect(deleteItem).toBeFocused();
+  await expect(deleteItem).toBeInViewport({ ratio: 1 });
+  await deleteItem.press('Escape');
+  await expect(more).toBeFocused();
+  await expect(deleteItem).toHaveCount(0);
+  await drawer(page).getByRole('button', { name: 'More actions' }).click();
+  await drawer(page).getByRole('menuitem', { name: 'Delete conversation…' }).click();
   await expect(drawer(page)).toContainText('This removes the comment and its 1 reply from this device.');
   await page.getByRole('button', { name: 'Keep it' }).click();
   expect(await threads(driver, page)).toHaveLength(1);
 
-  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await drawer(page).getByRole('button', { name: 'More actions' }).click();
+  await drawer(page).getByRole('menuitem', { name: 'Delete conversation…' }).click();
   await page.getByRole('button', { name: 'Delete conversation' }).click();
   await expect(drawer(page)).toContainText('No Blobs on this website yet');
   await expect(pins(page)).toHaveCount(0);
@@ -1171,7 +1426,8 @@ test('popup: "Always show" follows Chrome’s answer, and can be turned off agai
   await expect(page.getByRole('status')).toContainText('Access wasn’t granted');
   await expect(always).not.toBeChecked();
   await expectPopupFits(page);
-  expect(await popupRequests(page)).toEqual([]);
+  // Nothing was asked of the background beyond the popup's one question on opening: is anyone signed in?
+  expect(await popupRequests(page)).toEqual([{ type: 'account/status' }]);
 
   // Accepted: ticked, Blob is put on the page, and the button now opens it.
   await popupSetup(page, { acceptPrompt: true });
@@ -1307,16 +1563,50 @@ test('feedback: a failed send keeps what was written, and without a relay an ema
   await expect(drawer(page).getByRole('link', { name: 'blob@davidokunlola.com' })).toHaveAttribute('href', mailto);
 });
 
+test('drawer icons explain their actions on hover and keyboard focus', async ({ page, driver }) => {
+  await driver.open(page);
+  await blob(page).click();
+  const panel = drawer(page);
+  await panel.getByRole('button', { name: 'Continue as a Guest' }).click();
+  const history = panel.getByRole('button', { name: 'History', exact: true });
+  const profile = panel.getByLabel('Guest profile');
+  await history.click();
+  await history.hover();
+  await expect(history).toHaveCSS('visibility', 'visible', { pseudo: 'after' });
+  await expect(history).toHaveCSS('content', /Your history/, { pseudo: 'after' });
+  await expect(history).toHaveCSS('font-size', '13px', { pseudo: 'after' });
+  await page.mouse.move(0, 0);
+  await expect(history).toHaveCSS('visibility', 'hidden', { pseudo: 'after' });
+  await history.focus();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Shift+Tab');
+  await expect(history).toBeFocused();
+  await expect(history).toHaveCSS('visibility', 'visible', { pseudo: 'after' });
+  await profile.hover();
+  await expect(profile).toHaveCSS('visibility', 'visible', { pseudo: 'after' });
+  await profile.click();
+  await expect(panel.getByText('Settings', { exact: true })).toBeVisible();
+  await expect(profile).toHaveCSS('visibility', 'hidden', { pseudo: 'after' });
+});
+
 test('clicking outside the avatar menu dismisses it and preserves the clicked action', async ({ page, driver }) => {
   await driver.open(page);
   await blob(page).click();
   const panel = drawer(page);
   const avatar = panel.getByLabel('Guest profile');
   const dark = panel.getByRole('button', { name: 'Dark', exact: true });
+  const menu = panel.locator('.profile-menu');
+  const lightRings = 'rgb(255, 255, 255) 0px 0px 0px 2px, rgb(233, 234, 236) 0px 0px 0px 4px';
   await avatar.click();
+  await expect(menu).toHaveCSS('box-shadow', lightRings);
+  await page.keyboard.press('Tab');
+  await expect(menu.getByText('Settings', { exact: true })).toBeFocused();
+  await expect(menu).toHaveCSS('box-shadow', lightRings);
   await dark.click();
   await expect(dark).toBeVisible();
   await expect(panel).toHaveAttribute('data-theme', 'Dark');
+  await expect(menu).toHaveCSS('box-shadow', 'rgb(9, 10, 11) 0px 0px 0px 2px, rgb(28, 29, 33) 0px 0px 0px 4px');
+  await expect(menu).toHaveCSS('border-top-color', 'rgb(28, 29, 33)');
   await panel.locator('.drawer__title').click();
   await expect(dark).toBeHidden();
   await avatar.click();
@@ -1384,4 +1674,951 @@ test('approved guest screens fit a narrow viewport', async ({ page, driver }) =>
   expect(box!.x + box!.width).toBeLessThanOrEqual(360);
   await nav.getByRole('button', { name: 'Resolved conversations' }).click();
   await expect(drawer(page).getByText('No resolved conversations')).toBeVisible();
+});
+
+/* ---------- Signing in (Milestone 2, step 2) ---------- */
+
+/**
+ * Switches signing in on for the stand-in, as in a copy of Blob built with a
+ * sharing server, and says how the next attempt will go. Google's window and
+ * the server are stand-ins; everything between them is Blob's real code.
+ */
+const signInSetup = (page: Page, settings: Record<string, unknown> = {}) =>
+  page.addInitScript((given) => Object.assign((globalThis as any).__blobHarness.signIn, { available: true }, given), settings);
+const signInState = (page: Page) =>
+  page.evaluate(() => (globalThis as any).__blobHarness.signIn as { windows: string[]; serverCalls: { url: string; method: string; body?: any; authorization?: string }[] });
+const setSignInOutcome = (page: Page, outcome: string) =>
+  page.evaluate((next) => {
+    (globalThis as any).__blobHarness.signIn.outcome = next;
+  }, outcome);
+const SESSION_SECRET = 'stand-in-session-secret-0123456789';
+
+test('signing in: from the popup’s welcome screen, staying signed in, and signing out', async ({ page, driver }) => {
+  test.skip(!HARNESS, 'Uses stand-ins for Google’s sign-in window and the sharing server.');
+  // A comment made as a guest, to check that signing in and out leave it alone.
+  await driver.open(page);
+  await continueAsGuest(page);
+  await comment(page, '#hero', 'Written before signing in');
+  await page.evaluate(() => chrome.storage.local.set({ 'blob:settings': { onboarded: false } }));
+
+  await popupSetup(page, { tab: wise });
+  await signInSetup(page);
+  await page.setViewportSize({ width: 450, height: 500 });
+  await page.goto('/popup.html');
+
+  // With a sharing server, the welcome screen opens the sign-in chooser.
+  await expect(welcomeHeading(page)).toBeVisible();
+  // The welcome keeps its measured layout: two 268 x 36 buttons, 12px apart.
+  const buttons = await page.evaluate(() => [...document.querySelectorAll('.welcome__actions button')].map((button) => { const r = button.getBoundingClientRect(); return [r.width, r.height]; }));
+  expect(buttons).toEqual([[268, 36], [268, 36]]);
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Email me a code' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Continue with Google' }).click();
+
+  // Signed in: the usual popup, with a name where "Guest" was and Sign out where Login was.
+  await expect(page.getByRole('heading', { name: '1 Blob on this website' })).toHaveCount(0); // the popup's tab is another website
+  await expect(page.getByRole('button', { name: 'Use Blob on this page' })).toBeVisible();
+  await expect(page.locator('.chip')).toContainText('Ada Lovelace');
+  await expect(page.locator('.chip__initials')).toHaveText('AL');
+  await expect(page.getByRole('button', { name: 'Sign out' })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Login' })).toHaveCount(0);
+  await expectPopupFits(page);
+  expect(await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight])).toEqual([450, 500]);
+
+  // Google was asked only who this is, and its note went to Blob's server and nowhere else.
+  const state = await signInState(page);
+  expect(state.windows).toHaveLength(1);
+  const asked = new URL(state.windows[0]!);
+  expect(asked.origin).toBe('https://accounts.google.com');
+  expect(asked.searchParams.get('scope')).toBe('openid profile');
+  expect(asked.searchParams.get('response_type')).toBe('id_token');
+  expect(state.serverCalls).toEqual([{ url: 'https://sharing.blob.test/api/v1/sign-in/google', method: 'POST', body: { idToken: 'stand-in.google.note', nonce: 'stand-in-nonce-0123456789' } }]);
+  // No comment left the device.
+  expect(JSON.stringify(state)).not.toContain('Written before signing in');
+
+  // What is saved: a name and an expiry where screens read; the secret apart; the comment untouched.
+  const saved = await driver.stored(page);
+  expect(saved['blob:account']).toMatchObject({ name: 'Ada Lovelace' });
+  expect(JSON.stringify(saved['blob:account'])).not.toContain(SESSION_SECRET);
+  expect(saved['blob:session']).toBe(SESSION_SECRET);
+  expect(saved['blob:settings']).toMatchObject({ onboarded: true });
+  expect(JSON.stringify(saved['blob:data'])).toContain('Written before signing in');
+
+  // Closing and reopening the popup: still signed in, no welcome.
+  await page.reload();
+  await expect(page.locator('.chip')).toContainText('Ada Lovelace');
+  await expect(welcomeHeading(page)).toHaveCount(0);
+
+  // A long name is cut short rather than pushing the layout about.
+  await page.evaluate(() => chrome.storage.local.set({ 'blob:account': { name: 'Wolfeschlegelsteinhausenbergerdorff Hubert Blaine the Elder', expiresAt: Date.now() + 86_400_000 } }));
+  await page.reload();
+  await expect(page.locator('.chip__initials')).toHaveText('WE');
+  await expectPopupFits(page);
+  expect(await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight])).toEqual([450, 500]);
+  expect(await page.evaluate(() => { const top = document.querySelector('.card__top')!.getBoundingClientRect(); const chip = document.querySelector('.chip')!.getBoundingClientRect(); return chip.right <= top.right + 0.5 && chip.left >= top.left; })).toBe(true);
+
+  // Signing out: back to Guest, the server told, the comment still here.
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.locator('.chip')).toContainText('Guest');
+  await expect(page.getByRole('status')).toContainText('Signed out. Your comments are still on this device.');
+  await expect(page.getByRole('button', { name: 'Login' })).toBeEnabled();
+  expect((await signInState(page)).serverCalls.at(-1)).toEqual({ url: 'https://sharing.blob.test/api/v1/sign-out', method: 'POST', authorization: `Bearer ${SESSION_SECRET}` });
+  const after = await driver.stored(page);
+  expect(JSON.stringify(after)).not.toContain(SESSION_SECRET);
+  expect(after['blob:account']).toBeNull();
+  expect(JSON.stringify(after['blob:data'])).toContain('Written before signing in');
+  // Signing out does not bring the welcome screen back.
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Use Blob on this page' })).toBeVisible();
+
+  // And "Login" in the footer signs in again.
+  await page.getByRole('button', { name: 'Login' }).click();
+  await page.getByRole('button', { name: 'Continue with Google' }).click();
+  await expect(page.locator('.chip')).toContainText('Ada Lovelace');
+});
+
+test('signing in: closing Google’s window changes nothing; a failure says so and can be retried', async ({ page }) => {
+  test.skip(!HARNESS, 'Uses stand-ins for Google’s sign-in window and the sharing server.');
+  await popupSetup(page, { tab: wise });
+  await signInSetup(page, { outcome: 'cancel' });
+  await page.setViewportSize({ width: 450, height: 500 });
+  await page.goto('/popup.html');
+  const google = page.getByRole('button', { name: 'Continue with Google' });
+
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  // Closing Google's window returns to the method chooser.
+  await google.click();
+  await expect(google).toBeEnabled();
+  await expect(page.getByLabel('Email', { exact: true })).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  expect((await signInState(page)).serverCalls).toEqual([]);
+  expect(await page.evaluate(() => chrome.storage.local.get(['blob:account', 'blob:session']))).toEqual({});
+
+  // Blob's server cannot be reached: it says so, and they are still a guest in waiting.
+  await setSignInOutcome(page, 'server-down');
+  await google.click();
+  await expect(page.getByRole('alert')).toHaveText('Couldn’t sign in. Try again.');
+  await expect(page.getByLabel('Email', { exact: true })).toBeVisible();
+  await expect(google).toBeEnabled();
+  expect(await page.evaluate(() => chrome.storage.local.get(['blob:account', 'blob:session']))).toEqual({});
+  // The message does not push the buttons out of the popup.
+  expect(await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight])).toEqual([450, 500]);
+
+  // Google's own page failing reads the same.
+  await setSignInOutcome(page, 'google-fails');
+  await google.click();
+  await expect(page.getByRole('alert')).toHaveText('Couldn’t sign in. Try again.');
+
+  // Trying again works, and the message goes.
+  await setSignInOutcome(page, 'ok');
+  await google.click();
+  await expect(page.locator('.chip')).toContainText('Ada Lovelace');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+
+  // Continuing as a guest is still there for anyone who would rather not.
+  await page.evaluate(() => chrome.storage.local.set({ 'blob:account': null, 'blob:session': null, 'blob:settings': { onboarded: false } }));
+  await page.reload();
+  await page.getByRole('button', { name: 'Continue as a Guest' }).click();
+  await expect(page.locator('.chip')).toContainText('Guest');
+  expect((await popupRequests(page)).map((request) => request.type)).not.toContain('account/sign-in');
+});
+
+test('signing in: from the drawer’s welcome, the profile menu shows who, and signs out', async ({ page, driver }) => {
+  test.skip(!HARNESS, 'Uses stand-ins for Google’s sign-in window and the sharing server.');
+  await signInSetup(page, { name: 'Grace Brewster Hopper' });
+  await driver.open(page);
+  await blob(page).click();
+  const panel = drawer(page);
+
+  // The drawer's welcome offers Google too.
+  await expect(panel.getByRole('button', { name: 'Sign in', exact: true })).toHaveCount(0);
+  await panel.getByRole('button', { name: 'Continue with Google' }).click();
+  // Signed in: the welcome is answered, and the drawer is the usual one.
+  await expect(panel.getByText('No Blobs on this website yet')).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Continue as a Guest' })).toHaveCount(0);
+
+  // The profile shows initials and the name, and says plainly where comments are.
+  const profile = panel.getByLabel('Profile: Grace Brewster Hopper');
+  await expect(profile).toHaveText('GH');
+  await profile.click();
+  await expect(panel.locator('.profile-id')).toContainText('Grace Brewster Hopper');
+  await expect(panel.locator('.profile-id')).toContainText('Signed in · comments stay on this device');
+  // The menu still fits inside the drawer.
+  const fits = await panel.evaluate((el) => {
+    const [outer, menu] = [el.getBoundingClientRect(), el.querySelector('.profile-menu')!.getBoundingClientRect()];
+    return menu.left >= outer.left && menu.right <= outer.right && menu.top >= outer.top && menu.bottom <= outer.bottom;
+  });
+  expect(fits).toBe(true);
+
+  // A comment made while signed in is still only on this device.
+  await profile.click(); // closes the menu; the drawer stays open
+  await expect(panel.locator('.profile-id')).toBeHidden();
+  await comment(page, '#hero', 'Written while signed in');
+  expect(JSON.stringify(await signInState(page))).not.toContain('Written while signed in');
+
+  // Reloading the page: still signed in.
+  await driver.reload(page);
+  await blob(page).click();
+  await drawer(page).getByLabel('Profile: Grace Brewster Hopper').click();
+
+  // Signing out from the menu: Guest again, comment kept, and signing in is offered there.
+  await drawer(page).getByRole('button', { name: 'Sign out' }).click();
+  await expect(drawer(page).getByLabel('Guest profile')).toHaveText('G');
+  await expect(drawer(page).locator('.profile-id')).toContainText('Stored on this device');
+  const stored = await driver.stored(page);
+  expect(JSON.stringify(stored)).not.toContain(SESSION_SECRET);
+  expect(JSON.stringify(stored['blob:data'])).toContain('Written while signed in');
+  await expect(drawer(page).locator('.activity__preview')).toHaveText('Written while signed in');
+
+  // A failed attempt from the menu says so there; a retry works.
+  await setSignInOutcome(page, 'server-down');
+  await drawer(page).getByRole('button', { name: 'Sign in with Google' }).click();
+  await expect(drawer(page).getByRole('alert')).toHaveText('Couldn’t sign in. Try again.');
+  await setSignInOutcome(page, 'ok');
+  await drawer(page).getByRole('button', { name: 'Sign in with Google' }).click();
+  await expect(drawer(page).getByLabel('Profile: Grace Brewster Hopper')).toHaveText('GH');
+  await expect(drawer(page).getByRole('alert')).toHaveCount(0);
+});
+
+test('signing in: a sign-in that has run its course quietly becomes Guest, and without a server it stays switched off', async ({ page, driver }) => {
+  test.skip(!HARNESS, 'Uses stand-ins for Google’s sign-in window and the sharing server.');
+  await popupSetup(page, { tab: wise });
+  await signInSetup(page);
+  await page.setViewportSize({ width: 450, height: 500 });
+  await page.goto('/popup.html');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('button', { name: 'Continue with Google' }).click();
+  await expect(page.locator('.chip')).toContainText('Ada Lovelace');
+
+  // Thirty days later (here: the saved expiry moved into the past).
+  await page.evaluate(() => chrome.storage.local.set({ 'blob:account': { name: 'Ada Lovelace', expiresAt: Date.now() - 1000 } }));
+  await page.reload();
+  await expect(page.locator('.chip')).toContainText('Guest');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Login' })).toBeEnabled();
+  const stored = await driver.stored(page);
+  expect(stored['blob:account']).toBeNull();
+  expect(stored['blob:session']).toBeNull();
+
+  // A copy of Blob built without a sharing server: nothing to press, and nothing is asked of anyone.
+  await page.addInitScript(() => Object.assign((globalThis as any).__blobHarness.signIn, { available: false }));
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Login' })).toBeDisabled();
+  expect((await signInState(page)).windows).toEqual([]);
+});
+
+test('signing in: the bottom navigation’s Sign in works, and it then shows who is signed in', async ({ page, driver }) => {
+  test.skip(!HARNESS, 'Uses stand-ins for Google’s sign-in window and the sharing server.');
+  // This test is about what the navigation does, not how it looks: its look is a separate design pass.
+  await signInSetup(page, { outcome: 'server-down' });
+  await driver.open(page);
+  await continueAsGuest(page);
+  // Two conversations, one of them resolved, so there is a real number to show.
+  await comment(page, '#hero', 'To be resolved');
+  await comment(page, 'h1', 'Left open');
+  const [first] = await threads(driver, page);
+  await page.evaluate((id) => chrome.runtime.sendMessage({ type: 'thread/status', threadId: id, status: 'resolved' }), first.id);
+
+  await blob(page).click();
+  await page.getByRole('button', { name: 'Add a Blob' }).first().click();
+  const nav = page.getByRole('navigation', { name: 'Comment tools' });
+  const signIn = nav.getByRole('button', { name: 'Sign in' });
+
+  // A guest, in a copy of Blob that can sign in: the avatar's Sign in control is live.
+  await nav.getByRole('button', { name: 'Guest profile' }).click();
+  await expect(signIn).toBeEnabled();
+  // The guest design shows no counts.
+  await nav.getByRole('button', { name: 'Expand tools' }).click();
+  await expect(nav.locator('.nav-count')).toHaveCount(0);
+  await nav.getByRole('button', { name: 'Collapse tools' }).click();
+
+  // An attempt that fails says so, and they are still a guest, still choosing.
+  await nav.getByRole('button', { name: 'Guest profile' }).click();
+  await signIn.click();
+  await expect(nav.getByRole('alert')).toHaveText('Couldn’t sign in. Try again.');
+  await expect(signIn).toBeEnabled();
+  await expect(page.locator('blob-overlay .catcher')).toBeVisible();
+
+  // Trying again works: the avatar becomes their initials and Sign in goes.
+  await setSignInOutcome(page, 'ok');
+  await signIn.click();
+  const me = nav.getByLabel('Signed in as Ada Lovelace');
+  await expect(me).toHaveText(/AL/);
+  await expect(signIn).toHaveCount(0);
+  await expect(nav.getByRole('alert')).toHaveCount(0);
+  await expect(nav.getByRole('button', { name: 'Guest profile' })).toHaveCount(0);
+  // Signing in did not interrupt choosing where to comment.
+  await expect(page.locator('blob-overlay .catcher')).toBeVisible();
+
+  // Signed in and expanded: Resolved carries the real count. Inbox does not exist yet, so it has none.
+  await nav.getByRole('button', { name: 'Expand tools' }).click();
+  await expect(nav.getByRole('button', { name: 'Resolved conversations (1)' })).toContainText('1');
+  const inbox = nav.getByRole('button', { name: 'Inbox is not available yet' });
+  await expect(inbox).toBeDisabled();
+  await expect(inbox.locator('.nav-count')).toHaveCount(0);
+  // The bar stays on screen with everything written out.
+  const box = await nav.boundingBox();
+  expect(box!.x).toBeGreaterThanOrEqual(0);
+  expect(box!.x + box!.width).toBeLessThanOrEqual(1280);
+
+  // The count follows the data: resolve the other conversation and it reads 2.
+  const [, second] = await threads(driver, page);
+  await page.evaluate((id) => chrome.runtime.sendMessage({ type: 'thread/status', threadId: id, status: 'resolved' }), second.id);
+  await expect(nav.getByRole('button', { name: 'Resolved conversations (2)' })).toBeVisible();
+
+  // Resolved still opens the Resolved view.
+  await nav.getByRole('button', { name: 'Resolved conversations (2)' }).click();
+  await expect(drawer(page).getByText('To be resolved').first()).toBeVisible();
+  // And the drawer agrees about who is signed in.
+  await expect(drawer(page).getByLabel('Profile: Ada Lovelace')).toHaveText('AL');
+});
+
+/* ---------- Signing in by emailed code (Milestone 2, step 7) ---------- */
+
+/**
+ * The popup's email screens, connected to the background. Email goes to a
+ * local mail stand-in (see harness.ts): tests read the code from its inbox as a
+ * person would from their email. No test sends real email.
+ */
+const mailState = (page: Page) => page.evaluate(() => (globalThis as any).__blobHarness.mail as { inbox: { to: string; code: string }[]; decided: number });
+const latestCode = async (page: Page) => (await mailState(page)).inbox.at(-1)!.code;
+const setMail = (page: Page, settings: Record<string, string>) => page.evaluate((given) => Object.assign((globalThis as any).__blobHarness.mail, given), settings);
+/** Moves time on for the stand-ins: what the browser remembers of the request, and the imitation server's copy. */
+const ageCode = (page: Page, change: { expired?: boolean; canResend?: boolean }) =>
+  page.evaluate((how) => {
+    const memory = JSON.parse(sessionStorage.getItem('blob-harness-session') ?? '{}');
+    const pending = memory['blob:pending-email'];
+    const codes = JSON.parse(sessionStorage.getItem('blob-harness-codes') ?? '[]');
+    if (how.expired) {
+      pending.challenge.expiresAt = Date.now() - 1000;
+      for (const code of codes) code.expiresAt = Date.now() - 1000;
+    }
+    if (how.canResend) pending.challenge.resendAt = Date.now() - 1000;
+    sessionStorage.setItem('blob-harness-session', JSON.stringify(memory));
+    sessionStorage.setItem('blob-harness-codes', JSON.stringify(codes));
+  }, change);
+const otpField = (page: Page) => page.getByLabel('6-digit verification code');
+const differentFrom = (code: string) => (code === '111111' ? '222222' : '111111');
+
+/** Opens the popup's sign-in chooser and asks for a code to be emailed. */
+async function askForCode(page: Page, address = 'ada@example.com') {
+  await popupSetup(page, { tab: wise });
+  await signInSetup(page);
+  await page.setViewportSize({ width: 450, height: 500 });
+  await page.goto('/popup.html');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByLabel('Email', { exact: true }).fill(address);
+  await page.getByRole('button', { name: 'Email me a code' }).click();
+  await expect(page.getByRole('heading', { name: 'Enter the 6-digit code' })).toBeVisible();
+}
+
+test('email code: asking for one, typing it in, and being signed in for real', async ({ page, driver }) => {
+  test.skip(!HARNESS, 'Uses the local mail stand-in and stand-ins for the sharing server.');
+  await askForCode(page, 'ada@example.com');
+  await expect(page.getByText('a•••@example.com')).toBeVisible();
+  await expect(otpField(page)).toHaveValue('');
+  await expect(page.getByRole('button', { name: /Resend code in 0[01]:\d\d/ })).toBeDisabled();
+  // One email went out, to the address typed.
+  expect((await mailState(page)).inbox.map((email) => email.to)).toEqual(['ada@example.com']);
+  // The code screen keeps the popup's size.
+  expect(await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight])).toEqual([450, 500]);
+
+  // A wrong code: said so, the field is emptied and stays usable, and no email is sent by it.
+  const code = await latestCode(page);
+  await otpField(page).fill(differentFrom(code));
+  await expect(page.getByRole('alert')).toHaveText('That code didn’t work. Check your most recent code.');
+  await expect(otpField(page)).toHaveValue('');
+  expect((await mailState(page)).inbox).toHaveLength(1);
+
+  // Part of a code waits for the rest; the sixth digit checks it without a button.
+  await otpField(page).fill(code.slice(0, 4));
+  await expect(page.getByText('Verifying code…')).toHaveCount(0);
+  await otpField(page).fill(code);
+
+  // Signed in: the usual popup, showing the account the background really holds.
+  await expect(page.getByRole('button', { name: 'Use Blob on this page' })).toBeVisible();
+  await expect(page.locator('.chip')).toContainText('Blob user');
+  await expect(page.getByRole('button', { name: 'Sign out' })).toBeEnabled();
+  await expectPopupFits(page);
+
+  // What is kept. On disk: the name, the expiry and (apart) the session's secret; the welcome answered.
+  const saved = await driver.stored(page);
+  expect(saved['blob:account']).toMatchObject({ name: 'Blob user' });
+  expect(saved['blob:session']).toBe(SESSION_SECRET);
+  expect(saved['blob:settings']).toMatchObject({ onboarded: true });
+  // Not on disk: the address, or any digits typed.
+  const disk = JSON.stringify(saved);
+  expect(disk).not.toContain('ada@example.com');
+  expect(disk).not.toContain(code);
+  expect(disk).not.toContain(differentFrom(code));
+  // In the browser's memory: nothing left of the request.
+  expect(await page.evaluate(() => sessionStorage.getItem('blob-harness-session'))).not.toContain('pending-email');
+  // The popup itself was never handed the secret.
+  const replies = await page.evaluate(() => JSON.stringify((globalThis as any).__blobHarness.requests));
+  expect(replies).not.toContain(SESSION_SECRET);
+
+  // Reopening: still signed in, straight to the usual popup.
+  await page.reload();
+  await expect(page.locator('.chip')).toContainText('Blob user');
+  await expect(page.getByRole('heading', { name: 'Enter the 6-digit code' })).toHaveCount(0);
+});
+
+test('email code: pasting it works, with or without a space or dash', async ({ page }) => {
+  test.skip(!HARNESS, 'Uses the local mail stand-in and stand-ins for the sharing server.');
+  await askForCode(page);
+  const code = await latestCode(page);
+  await otpField(page).evaluate((input, pasted) => {
+    const data = new DataTransfer();
+    data.setData('text', pasted);
+    input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  }, `${code.slice(0, 3)}-${code.slice(3)}`);
+  await expect(page.locator('.chip')).toContainText('Blob user');
+});
+
+test('email code: closing the popup to read the email, then reopening it, carries on', async ({ page }) => {
+  test.skip(!HARNESS, 'Uses the local mail stand-in and stand-ins for the sharing server.');
+  await askForCode(page, 'grace@example.com');
+  await otpField(page).fill('12'); // a couple of digits typed, then the popup is closed
+  const before = await page.evaluate(() => JSON.parse(sessionStorage.getItem('blob-harness-session')!)['blob:pending-email']);
+
+  await page.reload(); // the popup closes and is opened again
+  // Straight back to the code, for the same address, with an empty field and the original deadlines.
+  await expect(page.getByRole('heading', { name: 'Enter the 6-digit code' })).toBeVisible();
+  await expect(page.getByText('g•••@example.com')).toBeVisible();
+  await expect(otpField(page)).toHaveValue('');
+  await expect(page.getByRole('button', { name: /Resend code in/ })).toBeDisabled();
+  expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem('blob-harness-session')!)['blob:pending-email'])).toEqual(before);
+  // Reopening sent no email, and the digits typed earlier were not kept anywhere.
+  expect((await mailState(page)).inbox).toHaveLength(1);
+  expect(await page.evaluate(() => sessionStorage.getItem('blob-harness-session'))).not.toContain('"12"');
+
+  // "Change email" has the address ready to edit; "Back" returns to the code.
+  await page.getByRole('button', { name: 'Change email' }).click();
+  await expect(page.getByLabel('Email', { exact: true })).toHaveValue('grace@example.com');
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+
+  // The code from the first email still works.
+  await otpField(page).fill(await latestCode(page));
+  await expect(page.locator('.chip')).toContainText('Blob user');
+});
+
+test('email code: a delivery failure is said plainly, and a failed resend leaves the first code working', async ({ page }) => {
+  test.skip(!HARNESS, 'Uses the local mail stand-in and stand-ins for the sharing server.');
+  await popupSetup(page, { tab: wise });
+  await signInSetup(page);
+  await page.setViewportSize({ width: 450, height: 500 });
+  await page.goto('/popup.html');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+
+  // The email service is unavailable: no code screen, no claim that anything was sent.
+  await setMail(page, { delivery: 'fails' });
+  await page.getByLabel('Email', { exact: true }).fill('ada@example.com');
+  await page.getByRole('button', { name: 'Email me a code' }).click();
+  await expect(page.getByRole('alert')).toHaveText('Couldn’t send your code. Retry or use Google.');
+  await expect(page.getByRole('heading', { name: 'Enter the 6-digit code' })).toHaveCount(0);
+  expect((await mailState(page)).inbox).toEqual([]);
+  // Reopening the popup does not pretend a code is waiting.
+  await page.reload();
+  await expect(welcomeHeading(page)).toBeVisible();
+
+  // It recovers: "Try again" sends.
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByLabel('Email', { exact: true }).fill('ada@example.com');
+  await page.getByRole('button', { name: 'Email me a code' }).click();
+  await expect(page.getByRole('heading', { name: 'Enter the 6-digit code' })).toBeVisible();
+  const first = await latestCode(page);
+
+  // A minute later, resending fails: said on the code screen, and the first code is untouched.
+  await ageCode(page, { canResend: true });
+  await page.reload();
+  await setMail(page, { delivery: 'fails' });
+  await page.getByRole('button', { name: 'Resend code' }).click();
+  await expect(page.getByRole('alert')).toHaveText('Couldn’t resend. Your previous code still works.');
+  expect((await mailState(page)).inbox).toHaveLength(1);
+  await otpField(page).fill(first);
+  await expect(page.locator('.chip')).toContainText('Blob user');
+});
+
+test('email code: a successful resend retires the old code', async ({ page }) => {
+  test.skip(!HARNESS, 'Uses the local mail stand-in and stand-ins for the sharing server.');
+  await askForCode(page);
+  const first = await latestCode(page);
+  await ageCode(page, { canResend: true });
+  await page.reload();
+  await page.getByRole('button', { name: 'Resend code' }).click();
+  await expect(page.getByRole('status')).toHaveText('New code sent. Use the most recent code.');
+  await expect(page.getByRole('button', { name: /Resend code in/ })).toBeDisabled();
+  const second = await latestCode(page);
+  expect((await mailState(page)).inbox).toHaveLength(2);
+  if (second !== first) {
+    await otpField(page).fill(first);
+    await expect(page.getByRole('alert')).toHaveText('That code didn’t work. Check your most recent code.');
+  }
+  await otpField(page).fill(second);
+  await expect(page.locator('.chip')).toContainText('Blob user');
+});
+
+test('email code: correcting the address sends to the new one and drops the old code', async ({ page }) => {
+  test.skip(!HARNESS, 'Uses the local mail stand-in and stand-ins for the sharing server.');
+  await askForCode(page, 'ada@exmaple.com');
+  const mistaken = await latestCode(page);
+  await page.getByRole('button', { name: 'Change email' }).click();
+  const field = page.getByLabel('Email', { exact: true });
+  await expect(field).toHaveValue('ada@exmaple.com');
+
+  // Sending to the corrected address fails: the edit is kept, and the first request is still there behind "Back".
+  await field.fill('ada@example.com');
+  await setMail(page, { delivery: 'fails' });
+  await page.getByRole('button', { name: 'Email me a code' }).click();
+  await expect(page.getByRole('alert')).toHaveText('Couldn’t send to this address. Try again.');
+  await expect(field).toHaveValue('ada@example.com');
+  await page.reload(); // even across a reopening, the first request is the one that is pending
+  await expect(page.getByText('a•••@exmaple.com')).toBeVisible();
+
+  // Now it sends: the screen switches to the corrected address.
+  await page.getByRole('button', { name: 'Change email' }).click();
+  await field.fill('ada@example.com');
+  await page.getByRole('button', { name: 'Email me a code' }).click();
+  await expect(page.getByText('a•••@example.com')).toBeVisible();
+  expect((await mailState(page)).inbox.map((email) => email.to)).toEqual(['ada@exmaple.com', 'ada@example.com']);
+  const corrected = await latestCode(page);
+  if (corrected !== mistaken) {
+    await otpField(page).fill(mistaken);
+    await expect(page.getByRole('alert')).toHaveText('That code didn’t work. Check your most recent code.');
+  }
+  await otpField(page).fill(corrected);
+  await expect(page.locator('.chip')).toContainText('Blob user');
+});
+
+test('email code: a dropped connection offers Retry, which finishes the same attempt once', async ({ page }) => {
+  test.skip(!HARNESS, 'Uses the local mail stand-in and stand-ins for the sharing server.');
+  await askForCode(page);
+  const code = await latestCode(page);
+  await setMail(page, { connection: 'drops' });
+  await otpField(page).fill(code);
+  await expect(page.getByRole('alert')).toHaveText('Couldn’t confirm sign-in.');
+  // The digits stay in the open popup; nobody is signed in yet.
+  await expect(otpField(page)).toHaveValue(code);
+  expect(await page.evaluate(() => chrome.storage.local.get(['blob:account', 'blob:session']))).toEqual({});
+
+  await setMail(page, { connection: 'ok' });
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await expect(page.locator('.chip')).toContainText('Blob user');
+  // The server decided that try once; the retry was given the same answer.
+  expect((await mailState(page)).decided).toBe(1);
+});
+
+test('email code: five wrong codes lock it, an expired one says so, and both survive reopening', async ({ page }) => {
+  test.skip(!HARNESS, 'Uses the local mail stand-in and stand-ins for the sharing server.');
+  await askForCode(page);
+  const code = await latestCode(page);
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    await otpField(page).fill(differentFrom(code));
+    if (attempt < 5) await expect(page.getByRole('alert')).toHaveText('That code didn’t work. Check your most recent code.');
+    if (attempt < 5) await expect(otpField(page)).toHaveValue('');
+  }
+  await expect(page.getByRole('heading', { name: 'Too many attempts' })).toBeVisible();
+  await expect(page.getByText('Request a new code to continue.')).toBeVisible();
+  await expect(otpField(page)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Send a new code in/ })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Change email' })).toBeEnabled();
+
+  // Reopened: still locked, not a fresh field to guess in.
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Too many attempts' })).toBeVisible();
+  await expect(page.getByText('a•••@example.com')).toBeVisible();
+
+  // Once the minute is up, a new code can be sent, and it works.
+  await ageCode(page, { canResend: true });
+  await page.reload();
+  await page.getByRole('button', { name: 'Send a new code' }).click();
+  await expect(page.getByRole('heading', { name: 'Enter the 6-digit code' })).toBeVisible();
+
+  // Ten minutes pass before it is entered.
+  await ageCode(page, { expired: true, canResend: true });
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Your code has expired' })).toBeVisible();
+  await expect(otpField(page)).toHaveCount(0);
+  await page.getByRole('button', { name: 'Send a new code' }).click();
+  await expect(page.getByRole('heading', { name: 'Enter the 6-digit code' })).toBeVisible();
+  await otpField(page).fill(await latestCode(page));
+  await expect(page.locator('.chip')).toContainText('Blob user');
+});
+
+test('email code: switching to Google while a code is pending, and the page’s copy of Blob learns nothing', async ({ page, driver }) => {
+  test.skip(!HARNESS, 'Uses the local mail stand-in and stand-ins for the sharing server.');
+  await askForCode(page, 'ada@example.com');
+  // Cancelling Google comes back to the pending code.
+  await setSignInOutcome(page, 'cancel');
+  await page.getByRole('button', { name: 'Use another sign-in method' }).click();
+  await page.getByRole('button', { name: 'Continue with Google' }).click();
+  await expect(page.getByRole('heading', { name: 'Enter the 6-digit code' })).toBeVisible();
+  await expect(page.getByText('a•••@example.com')).toBeVisible();
+
+  // On a web page, Blob's drawer still offers Google only, and is told nothing about the pending email.
+  await driver.open(page);
+  expect(await page.evaluate(() => chrome.runtime.sendMessage({ type: 'account/status' }))).toEqual({ ok: true, data: { available: true, account: null, failed: false } });
+  expect(await page.evaluate(() => chrome.runtime.sendMessage({ type: 'auth/email-request', email: 'eve@example.com' }))).toMatchObject({ ok: false, error: 'forbidden' });
+  await blob(page).click();
+  await expect(drawer(page).getByRole('button', { name: 'Continue with Google' })).toBeVisible();
+  await expect(drawer(page).getByLabel('Email', { exact: true })).toHaveCount(0);
+
+  // Signing in with Google instead clears the waiting code.
+  await page.goto('/popup.html');
+  await setSignInOutcome(page, 'ok');
+  await page.getByRole('button', { name: 'Use another sign-in method' }).click();
+  await page.getByRole('button', { name: 'Continue with Google' }).click();
+  await expect(page.locator('.chip')).toContainText('Ada Lovelace');
+  expect(await page.evaluate(() => sessionStorage.getItem('blob-harness-session'))).not.toContain('pending-email');
+});
+
+/* ---------- Sharing a conversation (Milestone 2, step 3) ---------- */
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The share panel, driven as a person would drive it, with Blob's real code
+ * behind it and the sharing server's real code answering. Each request Blob
+ * sends to the stand-in server address is caught here and handed to the
+ * server's own request handler (worker/api), with SQLite standing in for its
+ * database and a clock this test can move. Only Google is imitated.
+ *
+ * net.lose drops chosen answers after the server has acted; net.down stops
+ * requests arriving at all.
+ */
+async function sharingServer(page: Page) {
+  const server = createServer({ PUBLIC_ORIGIN: 'https://blob.example' });
+  const clock = { ahead: 0 };
+  const now = () => (server.clock.now = Date.now() + clock.ahead);
+  const net = { down: false, lose: undefined as undefined | ((call: string) => boolean), calls: [] as string[] };
+  await page.route('https://sharing.blob.test/**', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const call = request.method() + ' ' + url.pathname.replace('/api/v1', '');
+    if (request.method() !== 'OPTIONS') net.calls.push(call);
+    if (net.down) return route.abort('connectionfailed');
+    const headers: Record<string, string> = {};
+    for (const name of ['authorization', 'content-type']) {
+      const value = await request.headerValue(name);
+      if (value) headers[name] = value;
+    }
+    // A local address, as on a developer's machine: the test-only sign-in exists nowhere else.
+    const response = await handle(new Request('http://localhost' + url.pathname, { method: request.method(), headers, body: request.postData() ?? undefined }), server.env, { now });
+    const body = await response.text();
+    if (net.lose?.(call)) return route.abort('connectionfailed');
+    await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body });
+  });
+  const rows = <T,>(sql: string) => server.db.raw.prepare(sql).all() as T[];
+  return {
+    net,
+    /** Every share the server holds, oldest first. */
+    shares: () => rows<{ code: string; expiresAt: number | null; createdAt: number }>('SELECT code, expires_at AS expiresAt, created_at AS createdAt FROM shares ORDER BY created_at').map((share) => ({ ...share, url: 'https://blob.example/t/' + share.code })),
+    accountNames: () => rows<{ name: string }>('SELECT name FROM accounts ORDER BY created_at').map((account) => account.name),
+    uploads: () => net.calls.filter((call) => call === 'POST /shares').length,
+    /** Moves the server's clock to an instant. */
+    setTime: (instant: number) => void (clock.ahead = instant - Date.now()),
+    /** Someone the link was sent to, on their own device. */
+    async recipient(name: string) {
+      now();
+      const token = await server.signIn(name);
+      const code = (url: string) => url.split('/t/')[1];
+      return {
+        open: (url: string) => (now(), server.call('GET', '/shares/' + code(url), { token })),
+        reply: (url: string, body: string) => (now(), server.call('POST', '/shares/' + code(url) + '/messages', { token, body: { id: crypto.randomUUID(), body } })),
+      };
+    },
+  };
+}
+
+/** Signs in at the drawer's welcome, against the real server code. */
+async function startSharing(page: Page, driver: Driver, name = 'Ada Lovelace') {
+  const sharing = await sharingServer(page);
+  await signInSetup(page, { worker: true, name });
+  await driver.open(page);
+  await blob(page).click();
+  await drawer(page).getByRole('button', { name: 'Continue with Google' }).click();
+  await expect(page.getByText('No Blobs on this website yet')).toBeVisible();
+  return sharing;
+}
+
+async function openConversation(page: Page, text: string) {
+  if (!(await drawer(page).isVisible())) await blob(page).click();
+  await drawer(page).locator('button.activity', { hasText: text }).click();
+  await expect(drawer(page).locator('.message').first()).toContainText(text);
+}
+
+const shareButton = (page: Page) => drawer(page).getByRole('button', { name: /^Shared?$/ });
+const sheet = (page: Page) => page.locator('blob-overlay .share-sheet');
+const sheetButton = (page: Page, name: string) => sheet(page).getByRole('button', { name, exact: true });
+
+test('sharing: share and copy, Keep sharing, a reload, Stop sharing and Share again', async ({ page, driver }) => {
+  test.skip(!HARNESS, 'Answers the sharing server’s address with its real code, from the stand-in page.');
+  const sharing = await startSharing(page, driver);
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await comment(page, '#hero', 'Shared from the drawer');
+  await openConversation(page, 'Shared from the drawer');
+  await expect(drawer(page).getByText('Open · Saved on this device')).toBeVisible();
+
+  // Signing in, opening the conversation and opening the panel upload nothing.
+  await shareButton(page).click();
+  await expect(sheet(page).getByRole('heading', { name: 'Share this conversation' })).toBeVisible();
+  await expect(sheet(page).locator('.share-person')).toContainText('Ada Lovelace');
+  await expect(sheetButton(page, 'Until I stop sharing')).toHaveAttribute('aria-pressed', 'true');
+  expect(sharing.uploads()).toBe(0);
+  expect(sharing.shares()).toEqual([]);
+  expect(sharing.net.calls.join()).not.toContain('/shares');
+
+  // Share and copy link, with an impatient double click.
+  await sheetButton(page, '14 days').click();
+  await sheetButton(page, 'Share and copy link').dblclick();
+  await expect(sheet(page).getByRole('heading', { name: 'This conversation is shared' })).toBeVisible();
+  const [made] = sharing.shares();
+  expect(sharing.shares()).toHaveLength(1);
+  expect(sharing.uploads()).toBe(1);
+  // The link is the server's, the deadline is the server's, and "Copied" is true.
+  await expect(sheet(page).getByRole('textbox', { name: 'Shared link' })).toHaveValue(made!.url);
+  await expect(sheetButton(page, 'Copied')).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(made!.url);
+  expect(made!.expiresAt).toBe(made!.createdAt + 14 * DAY_MS);
+  await expect(drawer(page).getByRole('button', { name: 'Shared', exact: true })).toBeVisible();
+  const grace = await sharing.recipient('Grace Hopper');
+  const read = await grace.open(made!.url);
+  expect(read.body.messages.map((m: any) => [m.body, m.author.name])).toEqual([['Shared from the drawer', 'Ada Lovelace']]);
+  expect(read.body.share.pageUrl).toBe(ORIGIN + '/');
+  await grace.reply(made!.url, 'A reply from Grace');
+
+  // The stop confirmation, then Keep sharing: nothing changes.
+  await sheetButton(page, 'Stop sharing').click();
+  await expect(sheet(page).getByRole('heading', { name: 'Stop sharing?' })).toBeVisible();
+  await sheetButton(page, 'Keep sharing').click();
+  await expect(sheet(page).getByRole('heading', { name: 'This conversation is shared' })).toBeVisible();
+  expect((await grace.open(made!.url)).status).toBe(200);
+  expect(sharing.net.calls.filter((call) => call.startsWith('DELETE'))).toEqual([]);
+  await sheetButton(page, 'Done').click();
+  await expect(sheet(page)).toHaveCount(0);
+
+  // Reloading the page (a fresh background, nothing in memory): still shared, same link, and the reply has arrived.
+  await driver.reload(page);
+  await blob(page).click();
+  await openConversation(page, 'Shared from the drawer');
+  await expect(drawer(page).getByRole('button', { name: 'Shared', exact: true })).toBeVisible();
+  await expect(drawer(page).locator('.message')).toHaveCount(2);
+  await expect(drawer(page).locator('.message').nth(1)).toContainText('Grace Hopper');
+  await expect(drawer(page).locator('.message').nth(1)).toContainText('A reply from Grace');
+  await shareButton(page).click();
+  await expect(sheet(page).getByRole('textbox', { name: 'Shared link' })).toHaveValue(made!.url);
+  await expect(sheet(page).locator('dl')).toContainText('1 from other people');
+  expect(sharing.uploads()).toBe(1);
+
+  // Stop sharing: the link dies for everyone, the server's copy goes, the conversation stays here.
+  await sheetButton(page, 'Stop sharing').click();
+  await expect(sheet(page).getByText('1 reply from other people will be deleted too')).toBeVisible();
+  await sheetButton(page, 'Stop sharing').click();
+  await expect(sheet(page)).toHaveCount(0);
+  await expect(drawer(page).getByText('Open · No longer shared')).toBeVisible();
+  expect(sharing.shares()).toEqual([]);
+  expect((await grace.open(made!.url)).status).toBe(410);
+  await expect(drawer(page).locator('.message')).toHaveCount(2);
+
+  // Share again: a fresh link, the owner's words only unless they opt in.
+  await shareButton(page).click();
+  await expect(sheet(page).getByRole('heading', { name: 'Share again' })).toBeVisible();
+  await expect(sheet(page).locator('.share-details')).toContainText('Your comment');
+  await expect(sheet(page).locator('.share-details')).not.toContainText('Your comment and');
+  const optIn = sheet(page).getByRole('checkbox');
+  await expect(sheet(page).locator('.share-include')).toContainText('Also include 1 reply other people wrote');
+  await expect(optIn).not.toBeChecked();
+  await sheetButton(page, 'Share and copy link').click();
+  await expect(sheet(page).getByRole('heading', { name: 'This conversation is shared' })).toBeVisible();
+  const [fresh] = sharing.shares();
+  expect(fresh!.url).not.toBe(made!.url);
+  expect(fresh!.expiresAt).toBeNull();
+  await expect(sheet(page).getByRole('textbox', { name: 'Shared link' })).toHaveValue(fresh!.url);
+  expect((await grace.open(made!.url)).status).toBe(410);
+  expect((await grace.open(fresh!.url)).body.messages.map((m: any) => m.body)).toEqual(['Shared from the drawer']);
+  // Grace's earlier reply is still on this device, and is not counted as a reply to the new link.
+  await expect(sheet(page).locator('dl')).toContainText('0 from other people');
+  await expect(drawer(page).locator('.message')).toHaveCount(2);
+  // The session's secret is in nothing the page's copy of Blob was sent.
+  const token = await page.evaluate(() => JSON.parse(localStorage.getItem('blob-harness-storage') ?? '{}')['blob:session'] as string);
+  expect(token).toMatch(/^[A-Za-z0-9_-]{20,}$/);
+  expect(await drawer(page).evaluate((el, secret) => (el.getRootNode() as ShadowRoot).innerHTML.includes(secret), token)).toBe(false);
+});
+
+test('sharing: a lost answer is settled by asking the server, and a refused copy still shows the link', async ({ page, driver }) => {
+  test.skip(!HARNESS, 'Answers the sharing server’s address with its real code, from the stand-in page.');
+  const sharing = await startSharing(page, driver);
+  await comment(page, '#hero', 'Its answer will be lost');
+  await openConversation(page, 'Its answer will be lost');
+
+  // The server makes the share; the answer never arrives.
+  await shareButton(page).click();
+  sharing.net.lose = (call) => call === 'POST /shares';
+  await sheetButton(page, '7 days').click();
+  await sheetButton(page, 'Share and copy link').click();
+  await expect(sheet(page).getByRole('alert')).toContainText('The sharing result could not be confirmed. Please try again.');
+  await expect(sheet(page).getByRole('alert')).not.toContainText('Nothing was uploaded');
+  expect(sharing.shares()).toHaveLength(1);
+  await expect(drawer(page).getByText('Open · Saved on this device')).toBeVisible(); // not claimed as shared until confirmed
+  await expect(sheetButton(page, '7 days')).toHaveAttribute('aria-pressed', 'true');
+
+  // Trying again finds the share that exists rather than making another. This time the browser refuses to copy.
+  sharing.net.lose = undefined;
+  await page.evaluate(() => Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: () => Promise.reject(new DOMException('Write permission denied.', 'NotAllowedError')) }));
+  await sheetButton(page, 'Share and copy link').click();
+  await expect(sheet(page).getByRole('heading', { name: 'This conversation is shared' })).toBeVisible();
+  const [made] = sharing.shares();
+  expect(sharing.shares()).toHaveLength(1);
+  expect(sharing.uploads()).toBe(1);
+  await expect(sheet(page).getByRole('textbox', { name: 'Shared link' })).toHaveValue(made!.url);
+  await expect(sheet(page).getByText('Select the link and copy it manually.')).toBeVisible();
+  await expect(sheetButton(page, 'Copied')).toHaveCount(0);
+  await expect(sheetButton(page, 'Copy link')).toBeVisible();
+  await sheetButton(page, 'Done').click();
+
+  // A second conversation: the answer is lost, the panel is closed, and reopening the drawer settles it.
+  await page.getByRole('button', { name: 'Back to activity' }).click();
+  await page.keyboard.press('Escape');
+  await comment(page, '#intro', 'Settled by reopening');
+  await openConversation(page, 'Settled by reopening');
+  await shareButton(page).click();
+  sharing.net.lose = (call) => call === 'POST /shares';
+  await sheetButton(page, 'Share and copy link').click();
+  await expect(sheet(page).getByRole('alert')).toContainText('could not be confirmed');
+  await sheetButton(page, 'Cancel').click();
+  await expect(sheet(page)).toHaveCount(0);
+  sharing.net.lose = undefined;
+  await drawer(page).getByRole('button', { name: 'Close Blob' }).click();
+  await expect(drawer(page)).toBeHidden();
+  await blob(page).click();
+  await expect(drawer(page).getByRole('button', { name: 'Shared', exact: true })).toBeVisible();
+  expect(sharing.shares()).toHaveLength(2);
+  expect(sharing.uploads()).toBe(2);
+  await shareButton(page).click();
+  await expect(sheet(page).getByRole('textbox', { name: 'Shared link' })).toHaveValue(sharing.shares()[1]!.url);
+
+  // A request the server refuses outright is the other message: nothing was uploaded.
+  await sheetButton(page, 'Done').click();
+  await page.getByRole('button', { name: 'Back to activity' }).click();
+  await page.keyboard.press('Escape');
+  await comment(page, '#far', 'Refused by the server');
+  await openConversation(page, 'Refused by the server');
+  await page.route('https://sharing.blob.test/api/v1/shares', (route) => (route.request().method() === 'POST' ? route.fulfill({ status: 429, headers: { 'access-control-allow-origin': '*', 'content-type': 'application/json' }, body: '{"ok":false,"error":"too-many"}' }) : route.fallback()));
+  await shareButton(page).click();
+  await sheetButton(page, 'Share and copy link').click();
+  await expect(sheet(page).getByRole('alert')).toContainText('Nothing was uploaded. Your comment is still only on this device.');
+  expect(sharing.shares()).toHaveLength(2);
+  const stored = await threads(driver, page);
+  expect(stored.find((thread) => thread.messages[0].body === 'Refused by the server').share).toBeUndefined();
+});
+
+test('sharing: a first name, Change name, expiry at the deadline, and another person on this device', async ({ page, driver }) => {
+  test.skip(!HARNESS, 'Answers the sharing server’s address with its real code, from the stand-in page.');
+  const sharing = await startSharing(page, driver, 'Blob user');
+  await comment(page, '#hero', 'First conversation');
+  await comment(page, '#intro', 'Second conversation');
+  await openConversation(page, 'First conversation');
+
+  // Someone still called "Blob user" names themselves before the first share.
+  await shareButton(page).click();
+  const nameField = sheet(page).getByRole('textbox', { name: 'Sharing as' });
+  await expect(nameField).toBeFocused();
+  await expect(sheetButton(page, 'Share and copy link')).toBeDisabled();
+  await expect(sheet(page).getByText('Save your name to share.')).toBeVisible();
+  // Saving fails: the typed name stays for another try, and Share stays off.
+  sharing.net.down = true;
+  await nameField.fill('Ada L.');
+  await nameField.press('Enter');
+  await expect(sheet(page).getByRole('alert')).toHaveText('Couldn’t save your name. Try again.');
+  await expect(nameField).toHaveValue('Ada L.');
+  await expect(sheetButton(page, 'Share and copy link')).toBeDisabled();
+  expect(sharing.accountNames()).toEqual(['Blob user']);
+  sharing.net.down = false;
+  await nameField.press('Enter');
+  await expect(sheet(page).locator('.share-person')).toContainText('Ada L.');
+  await expect(sheetButton(page, 'Share and copy link')).toBeEnabled();
+  expect(sharing.accountNames()).toEqual(['Ada L.']);
+  await expect(drawer(page).getByLabel('Profile: Ada L.')).toBeAttached();
+  // Cancel throws the edit away.
+  await sheetButton(page, 'Change name').click();
+  await expect(sheetButton(page, 'Share and copy link')).toBeDisabled();
+  await nameField.fill('Never saved');
+  await sheetButton(page, 'Cancel').click();
+  await expect(sheet(page).locator('.share-person')).toContainText('Ada L.');
+  expect(sharing.accountNames()).toEqual(['Ada L.']);
+  expect(sharing.uploads()).toBe(0);
+
+  // Shared for 7 days.
+  await sheetButton(page, '7 days').click();
+  await sheetButton(page, 'Share and copy link').click();
+  await expect(sheet(page).getByRole('heading', { name: 'This conversation is shared' })).toBeVisible();
+  const [made] = sharing.shares();
+  expect(made!.expiresAt).toBe(made!.createdAt + 7 * DAY_MS);
+  const grace = await sharing.recipient('Grace Hopper');
+  expect((await grace.open(made!.url)).body.messages[0].author.name).toBe('Ada L.');
+  await sheetButton(page, 'Done').click();
+
+  // The name is changed from another conversation's panel (Save, this time), and shows on the earlier share.
+  await page.getByRole('button', { name: 'Back to activity' }).click();
+  await openConversation(page, 'Second conversation');
+  await shareButton(page).click();
+  await sheetButton(page, 'Change name').click();
+  await nameField.fill('Ada Lovelace');
+  await sheetButton(page, 'Save').click();
+  await expect(sheet(page).locator('.share-person')).toContainText('Ada Lovelace');
+  const renamed = await grace.open(made!.url);
+  expect([renamed.body.share.owner.name, renamed.body.messages[0].author.name]).toEqual(['Ada Lovelace', 'Ada Lovelace']);
+  expect(sharing.uploads()).toBe(1); // renaming and looking shared nothing more
+  await page.keyboard.press('Escape');
+  await expect(sheet(page)).toHaveCount(0);
+
+  // Reading and replying just before the end do not move the deadline; at the deadline it is over.
+  sharing.setTime(made!.expiresAt! - 60_000);
+  expect((await grace.reply(made!.url, 'Just in time')).status).toBe(200);
+  expect((await grace.open(made!.url)).body.share.expiresAt).toBe(made!.expiresAt);
+  await page.getByRole('button', { name: 'Back to activity' }).click();
+  await openConversation(page, 'First conversation');
+  await expect(drawer(page).locator('.message')).toHaveCount(2);
+  await expect(drawer(page).getByRole('button', { name: 'Shared', exact: true })).toBeVisible();
+  sharing.setTime(made!.expiresAt!);
+  expect((await grace.open(made!.url)).status).toBe(410);
+  // Reopening the drawer learns it has ended. The conversation, and the reply that came in, stay on the device.
+  await drawer(page).getByRole('button', { name: 'Close Blob' }).click();
+  await expect(drawer(page)).toBeHidden();
+  await blob(page).click();
+  await expect(drawer(page).getByText('Open · No longer shared')).toBeVisible();
+  await expect(drawer(page).locator('.message')).toHaveCount(2);
+
+  // Share again, this time opting in to carry Grace's reply over.
+  await shareButton(page).click();
+  await expect(sheet(page).getByRole('heading', { name: 'Share again' })).toBeVisible();
+  await sheet(page).getByRole('checkbox').check();
+  await sheetButton(page, 'Share and copy link').click();
+  await expect(sheet(page).getByRole('heading', { name: 'This conversation is shared' })).toBeVisible();
+  const fresh = sharing.shares().at(-1)!;
+  expect(fresh.url).not.toBe(made!.url);
+  expect((await grace.open(made!.url)).status).toBe(410);
+  expect((await grace.open(fresh.url)).body.messages.map((m: any) => [m.body, m.author.name, m.carried])).toEqual([
+    ['First conversation', 'Ada Lovelace', false],
+    ['Just in time', 'Grace Hopper', true],
+  ]);
+  await sheetButton(page, 'Done').click();
+
+  // Ada signs out; someone else signs in on this device. They get none of Ada's controls.
+  await drawer(page).getByLabel('Profile: Ada Lovelace').click();
+  await drawer(page).getByRole('button', { name: 'Sign out' }).click();
+  await expect(drawer(page).getByText('Open · Saved on this device')).toBeVisible();
+  await page.evaluate(() => void ((globalThis as any).__blobHarness.signIn.name = 'Alan Turing'));
+  await drawer(page).getByRole('button', { name: 'Sign in with Google' }).click();
+  await expect(drawer(page).getByLabel('Profile: Alan Turing')).toBeAttached();
+  await drawer(page).getByLabel('Profile: Alan Turing').click(); // closes the menu
+  await expect(drawer(page).getByText('Open · Saved on this device')).toBeVisible();
+  await shareButton(page).click();
+  await expect(sheet(page).getByRole('heading', { name: 'Share this conversation' })).toBeVisible();
+  await expect(sheetButton(page, 'Share and copy link')).toBeDisabled();
+  await expect(sheet(page).getByRole('textbox', { name: 'Shared link' })).toHaveCount(0);
+  await expect(sheetButton(page, 'Stop sharing')).toHaveCount(0);
+  expect(await drawer(page).evaluate((el, url) => (el.getRootNode() as ShadowRoot).innerHTML.includes(url), fresh.url)).toBe(false);
+  expect(sharing.shares().at(-1)!.url).toBe(fresh.url); // Ada's link is untouched
+  expect(sharing.accountNames()).toEqual(['Ada Lovelace', 'Grace Hopper', 'Alan Turing']);
 });

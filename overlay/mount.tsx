@@ -10,9 +10,10 @@ import launcherCss from './launcher.css?inline';
 import motionCss from './motion.css?inline';
 import baseCss from './style.css?inline';
 import tagCss from './tag.css?inline';
+import shareCss from './share.css?inline';
 
 // Order matters: later files win, and the shared motion rules come last of all.
-const css = `${baseCss}\n${launcherCss}\n${tagCss}\n${motionCss}`;
+const css = `${baseCss}\n${launcherCss}\n${tagCss}\n${shareCss}\n${motionCss}`;
 
 const MOUNTED = '__blobOverlayMounted';
 const REPLACE_EVENT = 'blob:replace';

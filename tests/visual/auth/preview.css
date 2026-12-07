@@ -1,0 +1,11 @@
+html, body { width: auto; height: auto; min-height: 100%; }
+body { display: grid; justify-content: center; padding: 24px 8px; }
+.popup { margin-inline: auto; }
+.preview-controls, .preview-finish { margin: 0 auto 16px; width: min(450px, 100%); padding: 16px; background: white; border-radius: 12px; }
+.preview-controls { display: grid; gap: 8px; }
+.preview-controls h1 { font-weight: 600; }
+.preview-controls p { font-size: 13px; }
+.preview-controls label { display: flex; justify-content: space-between; gap: 12px; }
+.preview-controls select, .preview-controls button, .preview-finish button { font: inherit; }
+.preview-controls button, .preview-finish button { justify-self: start; }
+.preview-finish button { margin-top: 12px; }

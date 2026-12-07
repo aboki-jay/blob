@@ -13,11 +13,14 @@ import {
   defaultSettings,
   isTheme,
   emptyData,
+  type AccountInfo,
   type AnchorDescriptor,
   type BlobData,
   type BlobSettings,
   type Drafts,
   type EnabledSites,
+  type PageRecord,
+  type PendingEmail,
   type Reaction,
   type Thread,
   type ThreadStatus,
@@ -35,7 +38,20 @@ export const KEYS = {
   settings: 'blob:settings',
   drafts: 'blob:drafts',
   sites: 'blob:sites',
+  /** Who is signed in: name and expiry only. (Added for Milestone 2; absent for guests.) */
+  account: 'blob:account',
 } as const;
+
+/**
+ * The signed-in session's secret. Kept out of KEYS on purpose: the overlay
+ * reads every key in KEYS into the page's copy of Blob, and the secret must
+ * never be there. Only the background reads this.
+ */
+export const SESSION_KEY = 'blob:session';
+
+export interface Session extends AccountInfo {
+  token: string;
+}
 
 export type ErrorCode =
   | 'invalid'
@@ -46,7 +62,14 @@ export type ErrorCode =
   | 'unsupported-page'
   /** Feedback: sending is not set up, or the attempt failed. */
   | 'unavailable'
-  | 'send-failed';
+  | 'send-failed'
+  /** Signing in: the person closed Google's window, or it did not work. */
+  | 'cancelled'
+  | 'sign-in-failed'
+  /** Sharing: it is certain nothing was uploaded. */
+  | 'rejected'
+  /** Sharing: the request may or may not have taken effect; ask again before assuming either. */
+  | 'uncertain';
 
 export class BlobError extends Error {
   constructor(
@@ -71,6 +94,14 @@ const MIGRATIONS: Record<number, Migration> = {
   1: (data) => ({ ...data, version: 2 }),
   // Theme lives in the settings key. Older settings acquire Light in parseSettings.
   2: (data) => ({ ...data, version: 3 }),
+  // Version 4 lets a conversation carry where it stands with sharing, and a
+  // message say who else wrote it. Conversations saved before were never
+  // shared and are all the owner's own, so nothing in them needs changing.
+  3: (data) => ({ ...data, version: 4 }),
+  // Version 5 lets a conversation be pinned to several elements: the first
+  // stays where it always was, the others are listed beside it. Conversations
+  // saved before are pinned to one element, so nothing in them needs changing.
+  4: (data) => ({ ...data, version: 5 }),
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -128,6 +159,31 @@ export function parseSites(raw: unknown): EnabledSites {
   return Array.isArray(raw) ? raw.filter((item): item is string => typeof item === 'string') : [];
 }
 
+export function parseAccount(raw: unknown): AccountInfo | null {
+  if (!isRecord(raw) || typeof raw.name !== 'string' || !raw.name || typeof raw.expiresAt !== 'number') return null;
+  const account: AccountInfo = { name: raw.name.slice(0, 60), expiresAt: raw.expiresAt };
+  if (typeof raw.ref === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(raw.ref)) account.ref = raw.ref;
+  return account;
+}
+
+/**
+ * Where a pending email-code request is kept. This key is used in
+ * chrome.storage.session (the browser's memory), not in the saved storage the
+ * rest of this file looks after, and it is never among KEYS.
+ */
+export const PENDING_EMAIL_KEY = 'blob:pending-email';
+
+/** Returns a pending email-code request, or null if what was stored is not one. */
+export function parsePendingEmail(raw: unknown): PendingEmail | null {
+  if (!isRecord(raw) || typeof raw.email !== 'string' || !raw.email || raw.email.length > 254) return null;
+  const c = raw.challenge;
+  if (!isRecord(c) || typeof c.id !== 'string' || !/^[A-Za-z0-9_-]{16,64}$/.test(c.id)) return null;
+  if (typeof c.maskedEmail !== 'string' || !c.maskedEmail || c.maskedEmail.length > 270) return null;
+  if (typeof c.expiresAt !== 'number' || typeof c.resendAt !== 'number' || !Number.isFinite(c.expiresAt) || !Number.isFinite(c.resendAt)) return null;
+  const challenge = { id: c.id, maskedEmail: c.maskedEmail, expiresAt: c.expiresAt, resendAt: c.resendAt };
+  return { email: raw.email, challenge: c.locked === true ? { ...challenge, locked: true } : challenge };
+}
+
 const clamp01 = (n: number) => (Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 0.5);
 
 export interface CreateThreadInput {
@@ -136,6 +192,8 @@ export interface CreateThreadInput {
   page: PageInfo;
   title: string;
   anchor: AnchorDescriptor;
+  /** The other elements, for a comment pinned to several. */
+  more?: AnchorDescriptor[];
   body: string;
 }
 
@@ -198,6 +256,7 @@ export class BlobStore {
         number: onPage.reduce((max, t) => Math.max(max, t.number), 0) + 1,
         status: 'open',
         anchor: input.anchor,
+        ...(input.more?.length ? { more: input.more } : {}),
         messages: [{ id: input.messageId, body: input.body, createdAt: now }],
         createdAt: now,
         updatedAt: now,
@@ -272,12 +331,17 @@ export class BlobStore {
     });
   }
 
-  /** Points an existing conversation at a new element. Messages are untouched. */
-  reattach(threadId: string, anchor: AnchorDescriptor): Promise<Thread> {
+  /**
+   * Points an existing conversation at a new element, or a new set of them.
+   * The whole of the old location is replaced. Messages are untouched.
+   */
+  reattach(threadId: string, anchor: AnchorDescriptor, more?: AnchorDescriptor[]): Promise<Thread> {
     return this.mutate((data) => {
       const thread = data.threads[threadId];
       if (!thread) throw new BlobError('not-found');
       thread.anchor = anchor;
+      if (more?.length) thread.more = more;
+      else delete thread.more;
       return thread;
     });
   }
@@ -300,6 +364,30 @@ export class BlobStore {
     });
   }
 
+  /** One conversation as it is saved now, or null. */
+  async getThread(threadId: string): Promise<Thread | null> {
+    return migrate(await this.read(KEYS.data)).threads[threadId] ?? null;
+  }
+
+  /** The saved record of a page (its sanitised address and title), or null. */
+  async readPage(pageKey: string): Promise<PageRecord | null> {
+    return migrate(await this.read(KEYS.data)).pages[pageKey] ?? null;
+  }
+
+  /**
+   * Changes one conversation in place, as one step with everything else that
+   * writes. Used for its sharing state and for replies brought back from the
+   * server. Throws 'not-found' if the conversation has been deleted meanwhile.
+   */
+  updateThread(threadId: string, change: (thread: Thread) => void): Promise<Thread> {
+    return this.mutate((data) => {
+      const thread = data.threads[threadId];
+      if (!thread) throw new BlobError('not-found');
+      change(thread);
+      return thread;
+    });
+  }
+
   /** Saves unsent text. Empty text removes the draft. */
   setDraft(key: string, text: string): Promise<void> {
     return this.enqueue(async () => {
@@ -317,6 +405,27 @@ export class BlobStore {
       await this.write({ [KEYS.settings]: settings });
       return settings;
     });
+  }
+
+  /**
+   * Saves who is signed in, or with null forgets them. The name and the secret
+   * are written together, so there is never one without the other. Guest
+   * comments are not touched either way.
+   */
+  setSession(session: Session | null): Promise<void> {
+    return this.enqueue(() =>
+      this.write({
+        [KEYS.account]: session ? { name: session.name, expiresAt: session.expiresAt, ...(session.ref ? { ref: session.ref } : {}) } : null,
+        [SESSION_KEY]: session ? session.token : null,
+      }),
+    );
+  }
+
+  /** Background only. Null when nobody is signed in or the stored sign-in is incomplete. */
+  async readSession(): Promise<Session | null> {
+    const account = parseAccount(await this.read(KEYS.account));
+    const token = await this.read(SESSION_KEY);
+    return account && typeof token === 'string' && token ? { ...account, token } : null;
   }
 
   setSites(sites: EnabledSites): Promise<void> {

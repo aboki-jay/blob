@@ -21,7 +21,9 @@ Blob is an open-source Chrome extension for leaving persistent, Figma-style comm
 - Pins follow their element when the page scrolls or changes. If the element disappears, the conversation is kept, marked "Location unavailable", and can be reattached to a new element.
 - Blob runs on a page only after you click its toolbar button, or on websites where you chose "Always show".
 
-Not built yet: accounts, sharing, private rooms, real-time collaboration. See [docs/ROADMAP.md](docs/ROADMAP.md).
+In progress (Milestone 2): signing in with Google is built, and works only in a copy of Blob built with a sharing server's address (see `.env.example`); otherwise it is shown switched off.
+
+Not built yet: sharing, private rooms, real-time collaboration. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Try it
 
@@ -49,17 +51,19 @@ No accounts, API keys or servers are needed.
 | `npm run dev` | WXT's live-reloading development mode (not yet tried on this project). |
 | `npm run build` | Production build into `.output/chrome-mv3`. |
 | `npm run typecheck` | TypeScript check. |
-| `npm test` | Unit tests (storage, page identity, anchoring, requests). |
+| `npm test` | Unit tests (storage, page identity, anchoring, requests, and the sharing server with its 150-person load test). |
 | `npm run check:manifest` | Confirms the built extension asks only for the expected permissions. |
-| `npm run check` | All four of the above, in order. |
+| `npm run check` | All four of the above, in order, plus a check of the sharing server's configuration. |
 | `npm run test:e2e` | Browser tests against the real built extension. Needs `npx playwright install chromium` once. |
 | `npm run test:e2e:harness` | The same browser tests with stand-in extension APIs, for machines where the above cannot start. |
 | `npm run screenshots` | Regenerates `docs/screenshots`. |
 | `npm run zip` | Packages the build as a zip. |
+| `npm run check:store` | Builds the copy for the Chrome Web Store into `.output/chrome-mv3-store` and checks it: no fixed ID, the real service's address and Google client, nothing of the test copy. |
+| `npm run zip:store` | Runs that check, then packages that copy as a zip for the store. |
 
 ## Privacy in one paragraph
 
-Your comments stay in this browser, inside the extension's own storage. Your comments are never sent anywhere. Blob contacts the outside world in two cases only: it fetches the icon of the website you are on, and if you press Submit on the feedback form it sends that feedback to the Blob project. Blob does not read passwords, form fields or anything you type into a page, and it keeps no browsing history beyond the pages you commented on. Details: [docs/PRIVACY.md](docs/PRIVACY.md).
+Your comments stay in this browser, inside the extension's own storage. Your comments are never sent anywhere. Blob contacts the outside world in three cases only: it fetches the icon of the website you are on; if you press Submit on the feedback form it sends that feedback to the Blob project; and if you choose to sign in, Google tells Blob's server who you are (your name and an account number, not your email or anything in your Google account). Blob does not read passwords, form fields or anything you type into a page, and it keeps no browsing history beyond the pages you commented on. Details: [docs/PRIVACY.md](docs/PRIVACY.md).
 
 ## Limitations
 
@@ -73,8 +77,9 @@ Your comments stay in this browser, inside the extension's own storage. Your com
 entrypoints/   background service worker, toolbar popup, and the on-page overlay entry
 overlay/       the on-page UI (React, inside a Shadow Root)
 lib/           storage, page identity, anchoring, messages, site access (no UI)
-tests/         unit tests, browser tests and fixture pages
-worker/        the optional feedback relay (a Cloudflare Worker)
+tests/         unit tests, browser tests, the load test and fixture pages
+worker/        Cloudflare Workers: the optional feedback relay, and the sharing server for
+               Milestone 2 (live at blob.davidokunlola.com since 4 December 2026)
 docs/          architecture, privacy, roadmap, status
 ```
 

@@ -295,3 +295,88 @@ export function pinPosition(el: Element, offset: { x: number; y: number }): PinP
     visible: rect.width > 0 || rect.height > 0,
   };
 }
+
+/* ---------- Choosing several elements with a box ---------- */
+
+/** A box drawn on the page, in viewport coordinates. */
+export interface Box {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** Never a target: they draw nothing, or belong to another element. */
+const NOT_A_TARGET = new Set([
+  'script', 'style', 'noscript', 'template', 'head', 'link', 'meta', 'title', 'base',
+  'br', 'wbr', 'option', 'optgroup', 'area', 'map', 'source', 'track', 'param',
+]);
+
+/**
+ * Plain containers: when a box takes in exactly one of these, the person
+ * dragged over what is inside it, so its parts are taken in its place.
+ */
+const CONTAINERS = new Set([
+  'div', 'section', 'main', 'article', 'aside', 'header', 'footer', 'nav',
+  'ul', 'ol', 'dl', 'form', 'fieldset', 'table', 'thead', 'tbody', 'tfoot',
+]);
+
+/** The most elements looked at for one box, so a huge page cannot stall the drag. */
+const BOX_SEARCH_LIMIT = 5000;
+
+/** False for something the page hides (`display: none`, `visibility: hidden`, fully transparent). */
+function isShown(el: Element): boolean {
+  const check = (el as Element & { checkVisibility?: (options?: Record<string, boolean>) => boolean }).checkVisibility;
+  return typeof check === 'function' ? check.call(el, { visibilityProperty: true, opacityProperty: true }) : true;
+}
+
+/** Does the container hold words of its own, outside any element? Never looks inside a field. */
+function hasOwnText(el: Element): boolean {
+  if (isPrivateField(el)) return true;
+  return Array.from(el.childNodes).some((node) => node.nodeType === 3 && (node.nodeValue ?? '').trim() !== '');
+}
+
+/**
+ * The elements that lie wholly inside a box drawn on the page, in page order.
+ *
+ * - Only whole elements count: one the box merely touches is left out.
+ * - The outermost wins: a card that is inside the box is taken as the card,
+ *   not as the card plus its title and its button.
+ * - A box holding exactly one plain container (a row of cards, a list) takes
+ *   what is inside the container instead, because that is what was dragged over.
+ * - Blob's own UI, hidden elements and things that draw nothing never count.
+ *
+ * At most `max` are returned; `more` says whether the box held others beyond
+ * that. Only positions are read here: no text, no form values.
+ */
+export function elementsInBox(box: Box, doc: Document = document, max: number = LIMITS.anchors): { elements: Element[]; more: boolean } {
+  let looked = 0;
+  const inside = (rect: DOMRect) =>
+    rect.width > 0 && rect.height > 0 && rect.left >= box.left && rect.top >= box.top && rect.right <= box.right && rect.bottom <= box.bottom;
+
+  const collect = (root: Element): Element[] => {
+    const found: Element[] = [];
+    const walk = (parent: Element): void => {
+      for (const el of Array.from(parent.children)) {
+        // One beyond the most allowed is enough to know there are more.
+        if (found.length > max || looked >= BOX_SEARCH_LIMIT) return;
+        looked++;
+        const tag = tagOf(el);
+        if (tag === OVERLAY_TAG || NOT_A_TARGET.has(tag)) continue;
+        if (inside(el.getBoundingClientRect()) && isShown(el)) found.push(el);
+        else walk(el);
+      }
+    };
+    walk(root);
+    return found;
+  };
+
+  if (!doc.body) return { elements: [], more: false };
+  let found = collect(doc.body);
+  while (found.length === 1 && CONTAINERS.has(tagOf(found[0]!)) && !hasOwnText(found[0]!)) {
+    const parts = collect(found[0]!);
+    if (parts.length < 2) break;
+    found = parts;
+  }
+  return { elements: found.slice(0, max), more: found.length > max };
+}

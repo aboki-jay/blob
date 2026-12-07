@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import laugh from '@/assets/icons/laugh.svg?raw';
 import { newId } from '@/lib/messages';
-import { REACTIONS, type AnchorDescriptor, type Drafts, type Message, type Reaction, type Thread } from '@/lib/types';
+import { REACTIONS, type Drafts, type Message, type Reaction, type Thread } from '@/lib/types';
 import { send, useDraft } from './client';
+import { threadLabel } from './format';
 import { Leaving } from './presence';
 import { Icon, icons } from './ui';
 
@@ -95,7 +96,7 @@ function TagShell({
         <p>{title}</p>
         <span className="tag__header-actions">
           {actions}
-          <button type="button" className="tag__icon-btn" aria-label={`Close ${title.toLowerCase()}`} onClick={onClose}>
+          <button type="button" className="tag__icon-btn" data-tip-side="left" aria-label={`Close ${title.toLowerCase()}`} onClick={onClose}>
             <Icon svg={icons.x} />
           </button>
         </span>
@@ -189,7 +190,7 @@ function TagInput({
             }
           }}
         />
-        <button type="button" className="tag__send" onClick={submit} disabled={phase === 'saving'} aria-label={phase === 'failed' ? 'Try again' : sendLabel}>
+        <button type="button" className="tag__send" data-tip-side="left" onClick={submit} disabled={phase === 'saving'} aria-label={phase === 'failed' ? 'Try again' : sendLabel}>
           <Icon svg={icons.sendArrow} />
         </button>
       </div>
@@ -204,7 +205,7 @@ function TagInput({
 
 export function NewCommentTag({
   element,
-  anchor,
+  label,
   text,
   onText,
   phase,
@@ -212,7 +213,8 @@ export function NewCommentTag({
   onClose,
 }: {
   element: Element;
-  anchor: AnchorDescriptor;
+  /** What the comment will be pinned to, in words. */
+  label: string;
   text: string;
   onText: (text: string) => void;
   phase: SavePhase;
@@ -223,7 +225,7 @@ export function NewCommentTag({
     <TagShell
       element={element}
       title="New comment"
-      label={anchor.label}
+      label={label}
       onClose={onClose}
       footer={
         <TagInput
@@ -316,11 +318,11 @@ function Comment({
 
   const classes = ['tag-comment', replying && 'tag-comment--replying', (given.length > 0 || choosing) && 'tag-comment--reacted'];
   return (
-    <div className={classes.filter(Boolean).join(' ')} tabIndex={0} role="group" aria-label={`Your comment: ${message.body}`}>
+    <div className={classes.filter(Boolean).join(' ')} tabIndex={0} role="group" aria-label={`${message.author ? `${message.author.name}’s reply` : 'Your comment'}: ${message.body}`}>
       <div className="tag-comment__head">
         <GuestAvatar />
         <span className="tag-comment__who">
-          <span className="tag-comment__name">You</span>
+          <span className="tag-comment__name">{message.author ? message.author.name : 'You'}</span>
           <time className="tag-comment__when" dateTime={message.createdAt} title={new Date(message.createdAt).toLocaleString()}>
             {ago(message.createdAt)}
           </time>
@@ -346,6 +348,7 @@ function Comment({
             ref={smiley}
             type="button"
             className="tag-react__add"
+            data-tip-side="right"
             aria-label="Add a reaction"
             aria-expanded={choosing}
             onClick={() => setChoosing(!choosing)}
@@ -368,6 +371,7 @@ function Comment({
                     key={emoji}
                     type="button"
                     aria-label={REACTION_NAMES[emoji]}
+                    title={REACTION_NAMES[emoji]}
                     aria-pressed={given.includes(emoji)}
                     onClick={() => void react(emoji, !given.includes(emoji))}
                   >
@@ -487,7 +491,7 @@ export function ThreadTag({
     <TagShell
       element={element}
       title="Comment"
-      label={thread.anchor.label}
+      label={threadLabel(thread)}
       onClose={onClose}
       actions={
         <button type="button" className="tag-reply-btn" aria-label="Resolve conversation" onClick={() => void resolve()}>

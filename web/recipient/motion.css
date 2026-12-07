@@ -1,0 +1,17 @@
+/*
+ * Gentle, endless movement on the sign-in screen's pictures: the flower turns
+ * slowly and the three characters rock beside their tags, each at its own
+ * pace. Nothing the reader needs moves, and nothing moves at all for someone
+ * who has asked their device for less motion.
+ *
+ * `rotate` is animated on its own, so the tilt each picture already has in
+ * landing.css (its `transform`) stays as designed and the movement is added to it.
+ */
+@media (prefers-reduced-motion: no-preference) {
+  .recipient-flower { animation: recipient-turn 26s linear infinite; }
+  .recipient-tags img { animation: recipient-rock 6s ease-in-out infinite; }
+  .recipient-tags .share img { animation-duration: 5s; animation-delay: -1.6s; }
+  .recipient-tags .reply img { animation-duration: 7s; animation-delay: -3.2s; }
+}
+@keyframes recipient-turn { to { rotate: 360deg; } }
+@keyframes recipient-rock { 0%, 100% { rotate: 5deg; } 50% { rotate: -5deg; } }

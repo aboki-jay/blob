@@ -2,21 +2,24 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { describeElement } from '@/lib/anchor';
 import { newId } from '@/lib/messages';
 import { siteEnabled, type PageInfo } from '@/lib/page';
-import type { AnchorDescriptor } from '@/lib/types';
-import { send, useDraft, useStored, type Stored } from './client';
+import { groupLabel, type AnchorDescriptor } from '@/lib/types';
+import { send, useAccount, useDraft, useStored, type Stored } from './client';
 import { Bar, Drawer, GuestNav, Outline, Picker, Pin, type SavePhase, type Section } from './components';
 import { useAnchors, useEscape, usePage } from './hooks';
 import { FeedbackDraftProvider } from './feedback';
+import { threadLabel } from './format';
 import { EdgeTab, sideOf } from './launcher';
 import { Leaving } from './presence';
+import { useSharing } from './sharing';
 import { NewCommentTag, ThreadTag } from './tag';
 import { Button, Notice } from './ui';
-import { Activity, History, ThreadView, Welcome, type HistoryTab } from './views';
+import { Activity, History, ThreadView, Welcome } from './views';
+import type { HistoryTab } from './history-filter';
 
 type View =
   | { name: 'activity' }
   | { name: 'history'; tab: HistoryTab }
-  | { name: 'thread'; threadId: string; from: 'activity' | 'history' | 'resolved' };
+  | { name: 'thread'; threadId: string; from: 'activity' | HistoryTab };
 
 type Mode = { kind: 'idle' } | { kind: 'select' } | { kind: 'reattach'; threadId: string };
 
@@ -70,6 +73,9 @@ interface ComposerState {
   messageId: string;
   anchor: AnchorDescriptor;
   element: Element;
+  /** The other elements, when a box was dragged over several, and their descriptions. */
+  more: AnchorDescriptor[];
+  others: Element[];
 }
 
 function PageLayer({
@@ -93,12 +99,15 @@ function PageLayer({
   const [mode, setMode] = useState<Mode>({ kind: 'idle' });
   const [composer, setComposer] = useState<ComposerState | null>(null);
   const [phase, setPhase] = useState<SavePhase>('idle');
-  const [pending, setPending] = useState<{ threadId: string; anchor: AnchorDescriptor; element: Element; failed?: boolean } | null>(null);
+  const [pending, setPending] = useState<{ threadId: string; anchor: AnchorDescriptor; element: Element; more: AnchorDescriptor[]; others: Element[]; failed?: boolean } | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const [tagId, setTagId] = useState<string | null>(null);
   const [spot, setSpot] = useState<string | null>(null);
   const [draft, setDraft] = useDraft(`new:${page.key}`, drafts, loaded);
   const blobRef = useRef<HTMLButtonElement>(null);
+  const account = useAccount(stored.account);
+  // The share panel's link to the background, for whichever conversation the drawer has open.
+  const sharing = useSharing(view.name === 'thread' ? data.threads[view.threadId] : undefined, stored.account, account, open);
 
   // Sorted by pin number. Chrome's storage does not keep the order things were
   // saved in, so without this the pins' keyboard order would be arbitrary.
@@ -111,6 +120,8 @@ function PageLayer({
   );
   const located = useAnchors(pageThreads);
   const openCount = pageThreads.filter((thread) => thread.status === 'open').length;
+  // Every resolved conversation on this device: what the Resolved view lists.
+  const resolvedCount = useMemo(() => Object.values(data.threads).filter((thread) => thread.status === 'resolved').length, [data]);
 
   // Closing the drawer hands keyboard focus back to the tab. The tab only exists
   // once the drawer has closed, so this waits for that rather than guessing how
@@ -136,7 +147,7 @@ function PageLayer({
   };
 
   /** Opens a conversation in the drawer. */
-  const openThread = (threadId: string, from: 'activity' | 'history' | 'resolved' = 'activity') => {
+  const openThread = (threadId: string, from: 'activity' | HistoryTab = 'activity') => {
     setTagId(null);
     setView({ name: 'thread', threadId, from });
     setSaved(null);
@@ -164,14 +175,19 @@ function PageLayer({
   };
 
   const onPick = useCallback(
-    (element: Element, point?: { x: number; y: number }) => {
-      const anchor = describeElement(element, point);
+    (elements: Element[], point?: { x: number; y: number }) => {
+      const [element, ...others] = elements;
+      if (!element) return;
+      // One element keeps the spot that was clicked. Several were chosen with a
+      // box, so the pin goes on the corner of the first.
+      const anchor = describeElement(element, others.length ? undefined : point);
+      const more = others.map((other) => describeElement(other));
       if (mode.kind === 'reattach') {
-        setPending({ threadId: mode.threadId, anchor, element });
+        setPending({ threadId: mode.threadId, anchor, element, more, others });
       } else {
         // Ids are made once, here. Retrying a failed save reuses them, so the
         // same comment can never be stored twice.
-        setComposer({ threadId: newId(), messageId: newId(), anchor, element });
+        setComposer({ threadId: newId(), messageId: newId(), anchor, element, more, others });
         setTagId(null);
         setPhase('idle');
       }
@@ -190,6 +206,7 @@ function PageLayer({
       href: location.href,
       title: document.title,
       anchor: composer.anchor,
+      ...(composer.more.length ? { more: composer.more } : {}),
       body: draft,
     });
     if (result.ok) {
@@ -206,7 +223,12 @@ function PageLayer({
 
   const saveLocation = async () => {
     if (!pending) return;
-    const result = await send({ type: 'thread/reattach', threadId: pending.threadId, anchor: pending.anchor });
+    const result = await send({
+      type: 'thread/reattach',
+      threadId: pending.threadId,
+      anchor: pending.anchor,
+      ...(pending.more.length ? { more: pending.more } : {}),
+    });
     if (result.ok) {
       setPending(null);
       openThread(pending.threadId, view.name === 'thread' ? view.from : 'activity');
@@ -262,12 +284,16 @@ function PageLayer({
   } else if (!loaded) {
     content = <div className="pane" aria-busy="true" />;
   } else if (!settings.onboarded) {
-    content = <Welcome onContinue={() => void send({ type: 'settings/set', settings: { onboarded: true } })} />;
+    content = <Welcome account={account} onContinue={() => void send({ type: 'settings/set', settings: { onboarded: true } })} />;
   } else if (view.name === 'thread' && thread) {
     const from = view.from;
+    const returnToList = () => setView(from === 'activity' ? { name: 'activity' } : { name: 'history', tab: from });
     content = (
       <ThreadView
         key={thread.id}
+        account={account}
+        shareRecord={sharing.record}
+        shareActions={sharing.actions}
         thread={thread}
         data={data}
         page={page}
@@ -275,13 +301,13 @@ function PageLayer({
         drafts={drafts}
         loaded={loaded}
         backLabel={from === 'activity' ? 'Back to activity' : from === 'resolved' ? 'Back to Resolved' : 'Back to History'}
-        onBack={() => setView(from === 'activity' ? { name: 'activity' } : { name: 'history', tab: from === 'resolved' ? 'resolved' : 'websites' })}
+        onBack={returnToList}
         onShow={() => showOnPage(thread.id)}
         onReattach={() => {
           setOpen(false);
           setMode({ kind: 'reattach', threadId: thread.id });
         }}
-        onDeleted={() => setView(from === 'activity' ? { name: 'activity' } : { name: 'history', tab: 'websites' })}
+        onDeleted={returnToList}
       />
     );
   } else if (view.name === 'history') {
@@ -292,7 +318,7 @@ function PageLayer({
         tab={view.tab}
         onBack={() => setView({ name: 'activity' })}
         onTab={(tab) => setView({ name: 'history', tab })}
-        onOpen={(id) => openThread(id, view.tab === 'resolved' ? 'resolved' : 'history')}
+        onOpen={(id) => openThread(id, view.tab)}
         onAdd={startSelecting}
         onReopen={async (id) => (await send({ type: 'thread/status', threadId: id, status: 'open' })).ok}
       />
@@ -310,11 +336,16 @@ function PageLayer({
     );
   }
 
-  const spotElement = spot ? located[spot]?.element : undefined;
+  const spotElements = spot ? (located[spot]?.elements ?? []) : [];
   // The tag shows an open conversation on this page whose element can be found.
   const tagThread = tagId && !open && mode.kind === 'idle' && !composer && !pending ? data.threads[tagId] : undefined;
   const tagElement = tagThread?.status === 'open' ? located[tagThread.id]?.element : undefined;
   const savedThread = saved ? data.threads[saved] : undefined;
+  // A comment pinned to several elements shows all of them while it is open,
+  // on its card or in the drawer. One pinned to a single element shows its pin alone.
+  const shownThread = tagElement ? tagThread : open && view.name === 'thread' ? data.threads[view.threadId] : undefined;
+  const shownPlace = shownThread?.status === 'open' && !spot ? located[shownThread.id] : undefined;
+  const shownElements = shownPlace && shownPlace.total > 1 ? shownPlace.elements : [];
 
   return (
     <div className="root" data-side={sideOf(settings.blobPosition)}>
@@ -331,19 +362,20 @@ function PageLayer({
             x={place.position.x}
             y={place.position.y}
             number={t.number}
-            label={t.anchor.label}
+            label={threadLabel(t)}
             active={spot === t.id || tagThread?.id === t.id || (open && view.name === 'thread' && view.threadId === t.id)}
             onOpen={() => openTag(t.id)}
           />
         );
       })}
 
-      {composer && <Outline element={composer.element} />}
-      {pending && <Outline element={pending.element} />}
-      {spotElement && <Outline element={spotElement} pulse />}
+      {composer && [composer.element, ...composer.others].map((element, index) => <Outline key={index} element={element} />)}
+      {pending && [pending.element, ...pending.others].map((element, index) => <Outline key={index} element={element} />)}
+      {spotElements.map((element, index) => <Outline key={index} element={element} pulse />)}
+      {shownElements.map((element, index) => <Outline key={index} element={element} />)}
 
       {mode.kind === 'select' && (
-        <GuestNav onExit={() => setMode({ kind: 'idle' })} onResolved={() => {
+        <GuestNav account={account} resolvedCount={resolvedCount} onExit={() => setMode({ kind: 'idle' })} onResolved={() => {
           setMode({ kind: 'idle' });
           setView({ name: 'history', tab: 'resolved' });
           setOpen(true);
@@ -363,7 +395,7 @@ function PageLayer({
             </>
           }
         >
-          {pending.failed ? 'Couldn’t save the new location.' : `Move this comment to ${pending.anchor.label}?`}
+          {pending.failed ? 'Couldn’t save the new location.' : `Move this comment to ${groupLabel([pending.anchor, ...pending.more])}?`}
         </Bar>
       )}
       {/* One slot for the comment card, whichever kind it is, so that it fades out
@@ -372,7 +404,7 @@ function PageLayer({
         {composer ? (
           <NewCommentTag
             element={composer.element}
-            anchor={composer.anchor}
+            label={groupLabel([composer.anchor, ...composer.more])}
             text={draft}
             onText={setDraft}
             phase={phase}
@@ -394,7 +426,7 @@ function PageLayer({
       )}
       {mode.kind === 'idle' && !pending && !composer && !open && !tagElement && spot && data.threads[spot] && (
         <Bar actions={<Button variant="text" onClick={() => openThread(spot)}>Open conversation</Button>}>
-          {data.threads[spot]!.anchor.label}
+          {threadLabel(data.threads[spot]!)}
         </Bar>
       )}
 
@@ -403,8 +435,9 @@ function PageLayer({
         {open && (
           <Drawer
             theme={settings.theme}
+            account={account}
             section={section}
-            onSection={(next) => setView(next === 'history' ? { name: 'history', tab: 'websites' } : { name: 'activity' })}
+            onSection={(next) => setView(next === 'history' ? { name: 'history', tab: 'all' } : { name: 'activity' })}
             onClose={closeDrawer}
           >
             {content}
