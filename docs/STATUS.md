@@ -1,6 +1,83 @@
 # Status
 
-Last updated: 4 December 2026
+Last updated: 7 December 2026
+
+**Version 0.1.0 is live in the Chrome Web Store** (the maintainer's report, 7 December 2026: "chrome has approved the 0.1.0 and it's Live"). Not looked at from here. So the notes below that call it "pending review", or say Blob is not in the store, describe earlier days. What follows from it: the store draft is no longer locked; the next upload must carry a higher version number than 0.1.0 (it is now 0.2.0, see below); and the home page's "Add to Chrome" link, left out on purpose until Blob was in the store, is now in the code (next section; not public until the real service is deployed).
+
+## 7 December 2026 — "Add to Chrome" on the home page
+
+**In the code, not deployed, not committed.** The page the public sees at `blob.davidokunlola.com` does not have the link until the maintainer deploys the real service.
+
+- **What changed.** `web/recipient/home.html` has one new line under the opening paragraph: a link reading "Add to Chrome" to `https://chromewebstore.google.com/detail/blob/dfianbjppajkhplpodmafkdpgghmnpfj`. No script, no picture, nothing loaded from the store: it is a link, so nothing is asked of Google unless someone follows it. No stylesheet changed.
+- **The address was checked** in the maintainer's Chrome on 7 December 2026: the short form with only the Item ID was opened, and Chrome landed on the address above with the tab titled "Blob - Chrome Web Store". That is all that was seen: Chrome does not let an assistant read or picture the store's pages, and fetching the page without a browser reached Google's consent page, not the listing. So the listing's words, version and button were not looked at here.
+- **Its look is a placeholder.** It is written the way the page's other stand-alone link is ("Read the privacy policy"): plain purple text, no button. `landing.css` has a purple button, but only for the sign-in card, and making one for this page would be inventing a style. Whether it becomes a button, and where it sits, is for Codex's design of these pages.
+- **Tests.** `tests/web/recipient.spec.ts` (the home-page test) now checks that the page has exactly one "Add to Chrome" link, in the main part, visible, pointing at that address, written like the page's other outward links; and that the only addresses the page links out to are the store listing, the GitHub repository and the contact email. Its existing check that every file fetched came from Blob's own address still passes with the link there. `tests/unit/api-web.test.ts` was not changed: it tests the server with made-up pages in place of the built ones, so it has nothing to say about what the home page contains.
+- **Run.** `npm run test:recipient` (the built page in Chromium against the server's code): 23 passed. `npm run check`: passed (336 unit tests in 17 files, build, manifest check, Worker check), with the other uncommitted work in the folder (drag-to-select, version 0.2.0) present. The source page was also opened in the app's browser and the link seen under the opening paragraph. The line was checked by a second agent that did not write it, against how the two public pages write their links: no differences (nothing about size or wrapping could be judged without drawing the page; the browser test covers that it is visible and that nothing runs off the side at 320, 390 and 768 pixels).
+- **Not changed, wording proposed for the maintainer.** `web/recipient/privacy.html` says nothing about the store, so it needs no change. `docs/PRIVACY.md` (the working record, not the public copy) still says in its second paragraph "but Blob is not in the Chrome Web Store yet: until it is, sharing works only in a copy of Blob built with a sharing server's address, and nobody has used the public service." Proposed: "and Blob has been in the Chrome Web Store since 7 December 2026 (version 0.1.0), so sharing works in the copy installed from the store." `README.md` never mentions the store, but its status line ("local alpha … no accounts, sharing or rooms yet"), "Not built yet: sharing" and "Try it" (build it yourself) are all from before the release; proposed: say version 0.1.0 is in the Chrome Web Store with a link to the listing, move signing in and sharing to "What works today", and keep the build steps under a heading for people who want to build it themselves.
+
+## 7 December 2026 — version 0.2.0 and its store zip
+
+The maintainer chose 0.2.0 for the release that carries drag-to-select ("Yes, 0.2.0"). `package.json` and `package-lock.json` say 0.2.0. **Nothing is uploaded, committed, pushed or deployed**: uploading the zip and submitting it for review are the maintainer's steps.
+
+- `npm run check` passed after the change (336 unit tests, build, manifest check, Worker check).
+- `npm run zip:store` passed and wrote `.output/blob-0.2.0-chrome-store.zip` (400 kB). Its own check reports the same four permissions, no fixed ID, and that it signs in at the real service with the real service's own Google client, with nothing of the test copy in it.
+- The zip was opened and read: 11 files; the manifest says version 0.2.0, with no `key`, no content scripts and no host permissions; the on-page script contains the drag feature; the background contains the move to saved-data version 5; no `workers.dev` address and no React development code anywhere in it.
+- **Not run: the store build itself in a browser.** The browser tests ran the ordinary build and the test build of the same code (see the next section). Nor has the feature been tried by hand in the maintainer's Chrome.
+
+**Before submitting, for the maintainer:** try the feature by hand (reload `.output/chrome-mv3` in `chrome://extensions`); deploy the real service so the public privacy policy carries its new sentence (next section, "Privacy wording"); decide whether the listing's description and screenshots should mention dragging. Then, in the store dashboard: Package, upload `.output/blob-0.2.0-chrome-store.zip`, submit for review.
+
+## 7 December 2026 — drag a box to pin one comment to several elements
+
+Asked for by the maintainer ("I can drag to highlight multiple items I want to add annotation too"). **Not the step this file names as next, and not part of version 0.1.0**, which went live in the Chrome Web Store on 7 December 2026: it ships as a later version with its own review. **Nothing is committed, pushed or deployed.** The sharing server did not change, so there is nothing to deploy for it.
+
+**Decided with the maintainer, 7 December 2026.**
+
+- Dragging draws a box, and every element inside it is chosen: one comment attached to all of them. (Not a free-drawn area, which would drift when the page reflows; not text highlighting.)
+- One numbered pin, on the first element. Every chosen element is outlined while the comment is open.
+- When only some of the elements can be found later, the pin stays on what was found and the drawer says so ("1 of 3 locations unavailable"). When none are, it is "Location unavailable" as before.
+- Sharing sends the first element's description only, labelled so a reader knows there are more (`Button “Explore our work” and 2 more`). The sharing server, its database and the recipients' page are unchanged.
+- A click still chooses one element, exactly as before.
+
+**What was built.**
+
+- **Choosing** (`Picker` in `overlay/components.tsx`): press and drag draws a box; the elements it holds are outlined as the box moves, with a message beside it ("2 elements selected"). Letting go opens the comment card for all of them. Escape stops choosing, mid-drag included. The same works for **Choose a new location**, which replaces the whole set.
+- **What a box holds** (`elementsInBox` in `lib/anchor/`; rules in ARCHITECTURE.md, "Several elements at once"): only elements wholly inside it; the outer element rather than its parts (a card, not the card plus its title and button); at most 12, in page order; never Blob's own UI or hidden elements. **One rule was added while building and kept by the maintainer ("Keep it", 7 December 2026):** when the box holds exactly one plain container (a row of cards, a list), its contents are taken instead. Without it, a box around a whole row of three cards chose the row as one element, because the row is "the outer element".
+- **Saved shape** (`lib/types.ts`, `lib/storage/store.ts`): schema version 5. A conversation keeps `anchor` (the first element, where the pin is) and gains `more` (the others). Conversations saved before need no change.
+- **Requests** (`lib/input.ts`, `lib/messages.ts`, `lib/handler.ts`): `thread/create` and `thread/reattach` accept the other elements, each checked like the first. More than 12 in all, or one that is not a proper description, refuses the whole request and saves nothing.
+- **Finding them again** (`useAnchors` in `overlay/hooks.ts`): each element is looked for on its own, by the unchanged rules. The pin sits on the first one found.
+- **Drawer and card** (`overlay/views.tsx`, `overlay/tag.tsx`, `overlay/App.tsx`): names read `… and 2 more`; a notice says how many locations are missing, with **Choose a new location**.
+- **Sharing** (`lib/share.ts`): uploads the first element's description under the group's name. Nothing of the other elements leaves the device.
+- **No new permission and no change to the manifest.**
+
+**What a person sees that is new, for the maintainer and Codex to read.** The interface design is Codex's; these are placeholders made from what the picker already had.
+
+- The box: a thin purple line with a faint purple fill (`.marquee` in `overlay/style.css`). The outlines and the message are the picker's existing ones.
+- New words: "2 elements selected", "Drag over the elements to select" (a box holding nothing yet), "12 selected, the most allowed", "1 of 3 locations unavailable", "… and 2 more", and "This page changed, and Blob can’t find some of the parts this comment was attached to. Your conversation is safe."
+- **Nothing on screen says that dragging is possible.** The hint still reads "Click to pin your comment here". Whether and how to say it is a wording and design decision.
+- On the comment card, a long first name can push "and 1 more" past the end of the line, where it is cut off with "…". The drawer's heading shows it in full.
+
+**Known limits.** Dragging needs a mouse or pen (a finger scrolls the page). The keyboard route still chooses one element. A box is in the window's coordinates: scrolling mid-drag keeps the box where it is on screen and re-reads what is inside it.
+
+**A separate fault found on the way, in a test, not in Blob.** `tests/unit/share-flow.test.ts`, "ends at the server’s deadline exactly", has failed on every run since 5 December 2026, with or without this work (confirmed on an untouched copy of commit `42d840b`). It compared a comment timed by today's real date with a reply timed by the test's made-up clock, so it passed only while today was earlier than the made-up deadline. So `npm run check` and CI have been failing on this branch since that day. Fixed in the test alone: that one test now times the device's comments by the test's clock too. No code of Blob's changed for it.
+
+**Verified, all on this machine, 7 December 2026, on the final code.**
+
+- `npm run check` passed: typecheck, 336 unit tests in 17 files, build, manifest check (the same four permissions), Worker check. Twelve of the unit tests are new, for this: what a box holds (`tests/unit/anchor.test.ts`: wholly inside only, the outer element, the one-container rule, Blob's own UI and hidden elements left out, the limit of 12, each element found again on its own, the group's name); the saved shape and the move from version 4 (`tests/unit/store.test.ts`); the request checks, including that a bad list saves nothing (`tests/unit/handler.test.ts`); and that sharing uploads only the first element's description and nothing of the others (`tests/unit/share-flow.test.ts`, against the server's real request handler).
+- `npm run test:e2e:harness` (Chromium, the built overlay, stand-in extension APIs): 51 passed, 1 skipped (the usual one).
+- `npm run test:e2e` (Chromium with the real extension loaded): 27 passed, 24 skipped by design, 1 failed. The failure was "a failed save keeps the draft", before the test itself began: the 5-second wait for Chromium to get the extension ready ran out, which this machine has done before. Run again on its own straight after, with the two drag tests, it passed (3 of 3). So every test has passed with the real extension, but not all in one clean run.
+- Two browser tests are new (`tests/e2e/blob.spec.ts`, "dragging a box: …") and pass both ways. They drag with a real mouse in Chromium and check: a box round a whole row chooses the three cards; pulling the box back leaves two, outlined, with "2 elements selected"; letting go opens one comment card for both; **the page received no press and no click, its button was not pressed, and no text was left selected**; Escape mid-drag, started on the page's own button, stops choosing without pressing it; one pin on the first card after saving and after a reload; both cards outlined while the comment is open; with the second card removed, the pin stays and the drawer says "1 of 2 locations unavailable"; Choose a new location with a box replaces the set in the same conversation; a click still chooses one element; and at 360 px wide the box, its message and the card stay on screen.
+- Looked at by eye in two screenshots at 1280 px (mid-drag, and saved with the card open) and one at 360 px.
+- The on-page changes were also read by a separate agent that did not write them, against the picker's existing outline and hint and the drawer's existing "Location unavailable" block. It was first shown to catch two differences planted in a copy. Its findings were fixed where they were faults (wording that was wrong when moving a comment, a missing hint after an empty box, naming and layout that differed from their neighbours) and are listed above where they are design questions.
+
+**Not verified.**
+
+- **By hand in the maintainer's own Chrome**, on real websites. Everything above is the fixture page in Chromium.
+- Browser zoom. The code reads positions the same way the existing picker does, but no test changes the zoom level.
+- A pen, and a touch screen (where dragging is meant to scroll the page instead).
+- Pages with thousands of elements: the search stops after 5,000 elements per box, and how smooth the drag feels there was not measured.
+- A shared multi-element comment on the test copy or the real service. The upload was checked against the server's code on this machine only.
+
+**Privacy wording, decided ("Yes, use it", 7 December 2026).** `docs/PRIVACY.md` and the public `web/recipient/privacy.html` said each comment keeps a description of "the element it is pinned to". Both now add "or of each element when it is pinned to several" (the public page says "part", as it does throughout), and the public page's date reads 7 December 2026. Run after: `npm run check` passed (336 unit tests) and `npm run test:recipient` passed (23). **The live policy is unchanged until the real service is next deployed**, which is the maintainer's step; since the sentence describes version 0.2.0, deploy it when 0.2.0 is submitted or goes live, not long before. The sentences about what sharing sends were left as they were: sharing sends the first element's description only, which is no more than they say.
 
 ## 4 December 2026 — the Chrome Web Store draft
 
@@ -56,7 +133,7 @@ The maintainer uploaded the draft; its Item ID, which is the released extension'
 - **The home page** says what Blob is, how it works, that signing in is optional, and what "Continue with Google" gives Blob and why (Google asks for that on the home page itself). It links to the policy, the source code and the contact address.
 - **The privacy policy** is `docs/PRIVACY.md` rewritten for the public: the same facts, without the project's working notes, plus the sections Google asks for (what Blob gets from Google, what it does with it, what it keeps, who it shares it with) and how to have data deleted. It is a public statement in the maintainer's name; **the maintainer read it and approved the wording on 4 December 2026.** From now on the two change together; PRIVACY.md and AGENTS.md say so.
 
-**Deliberately left out, so the pages say nothing untrue.** No "Add to Chrome" link, because Blob is not in the store yet; add one on release. Nothing about replying on the web, because that is not built; the third card says "Open it anywhere". The landing page's "Reply in context" is Codex's and was not changed.
+**Deliberately left out, so the pages say nothing untrue.** No "Add to Chrome" link, because Blob is not in the store yet; add one on release (added on 7 December 2026, see the top of this file). Nothing about replying on the web, because that is not built; the third card says "Open it anywhere". The landing page's "Reply in context" is Codex's and was not changed.
 
 **The look is a placeholder for Codex.** No design exists for these pages, so they reuse the sign-in screen's page, header, typefaces and purple (`landing.css`, unchanged) and the conversation view's colours, width and type sizes. New here, with nothing earlier to follow: a page footer, section headings (Geist 600, 20/28) and the name in the header being a link home.
 
