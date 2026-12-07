@@ -6,7 +6,7 @@ Last updated: 7 December 2026
 
 ## 7 December 2026 — "Add to Chrome" on the home page
 
-**In the code and committed (`e369671`, 7 December 2026); not pushed, not deployed.** The page the public sees at `blob.davidokunlola.com` does not have the link until the maintainer deploys the real service.
+**In the code and committed (`e369671`) and pushed to GitHub, 7 December 2026; not deployed.** The page the public sees at `blob.davidokunlola.com` does not have the link until the maintainer deploys the real service.
 
 - **What changed.** `web/recipient/home.html` has one new line under the opening paragraph: a link reading "Add to Chrome" to `https://chromewebstore.google.com/detail/blob/dfianbjppajkhplpodmafkdpgghmnpfj`. No script, no picture, nothing loaded from the store: it is a link, so nothing is asked of Google unless someone follows it. No stylesheet changed.
 - **The address was checked** in the maintainer's Chrome on 7 December 2026: the short form with only the Item ID was opened, and Chrome landed on the address above with the tab titled "Blob - Chrome Web Store". That is all that was seen: Chrome does not let an assistant read or picture the store's pages, and fetching the page without a browser reached Google's consent page, not the listing. So the listing's words, version and button were not looked at here.
@@ -17,7 +17,7 @@ Last updated: 7 December 2026
 
 ## 7 December 2026 — version 0.2.0 and its store zip
 
-The maintainer chose 0.2.0 for the release that carries drag-to-select ("Yes, 0.2.0"). `package.json` and `package-lock.json` say 0.2.0. **Committed (`7d03f59`, 7 December 2026); nothing is uploaded, pushed or deployed**: uploading the zip and submitting it for review are the maintainer's steps.
+The maintainer chose 0.2.0 for the release that carries drag-to-select ("Yes, 0.2.0"). `package.json` and `package-lock.json` say 0.2.0. **Committed (`7d03f59`) and pushed to GitHub, 7 December 2026; nothing is uploaded or deployed**: uploading the zip and submitting it for review are the maintainer's steps.
 
 - `npm run check` passed after the change (336 unit tests, build, manifest check, Worker check).
 - `npm run zip:store` passed and wrote `.output/blob-0.2.0-chrome-store.zip` (400 kB). Its own check reports the same four permissions, no fixed ID, and that it signs in at the real service with the real service's own Google client, with nothing of the test copy in it.
@@ -28,7 +28,7 @@ The maintainer chose 0.2.0 for the release that carries drag-to-select ("Yes, 0.
 
 ## 7 December 2026 — drag a box to pin one comment to several elements
 
-Asked for by the maintainer ("I can drag to highlight multiple items I want to add annotation too"). **Not the step this file names as next, and not part of version 0.1.0**, which went live in the Chrome Web Store on 7 December 2026: it ships as a later version with its own review. **Committed (`cc16207`, 7 December 2026, at the maintainer's word); not pushed, nothing deployed.** The sharing server did not change, so there is nothing to deploy for it.
+Asked for by the maintainer ("I can drag to highlight multiple items I want to add annotation too"). **Not the step this file names as next, and not part of version 0.1.0**, which went live in the Chrome Web Store on 7 December 2026: it ships as a later version with its own review. **Committed (`cc16207`, 7 December 2026, at the maintainer's word) and pushed to GitHub the same day; nothing deployed.** The sharing server did not change, so there is nothing to deploy for it.
 
 **Decided with the maintainer, 7 December 2026.**
 
