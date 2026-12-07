@@ -584,6 +584,20 @@ test('home and privacy: each leads to the other, with no script, no cookie and n
   await expect(page.getByRole('main')).toContainText('Blob asks Google for one thing: who you are');
   await expect(page.getByRole('main')).toContainText('It does not ask for your email address');
   await expect(page.getByRole('main').getByRole('link', { name: 'github.com/aboki-jay/blob' })).toHaveAttribute('href', 'https://github.com/aboki-jay/blob');
+  // Blob is in the Chrome Web Store, and the home page leads there: once, as a plain
+  // link to Blob's own listing. A link is not a request: nothing is fetched from the
+  // store unless someone follows it (the list of what was fetched is checked below).
+  const add = page.getByRole('link', { name: 'Add to Chrome' });
+  await expect(add).toHaveCount(1);
+  await expect(page.getByRole('main').getByRole('link', { name: 'Add to Chrome' })).toBeVisible();
+  await expect(add).toHaveAttribute('href', 'https://chromewebstore.google.com/detail/blob/dfianbjppajkhplpodmafkdpgghmnpfj');
+  await expect(add).toHaveAttribute('rel', 'noopener');
+  // Every link that leaves Blob's address is one of the three the page is meant to have.
+  expect(await page.locator('a[href]').evaluateAll((links) => [...new Set(links.map((link) => link.getAttribute('href')!).filter((href) => !href.startsWith('/')))].sort())).toEqual([
+    'https://chromewebstore.google.com/detail/blob/dfianbjppajkhplpodmafkdpgghmnpfj',
+    'https://github.com/aboki-jay/blob',
+    'mailto:blob@davidokunlola.com',
+  ]);
 
   await page.getByRole('link', { name: 'Read the privacy policy' }).click();
   await expect(page).toHaveURL(`${site.origin}/privacy`);
